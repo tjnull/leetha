@@ -367,6 +367,7 @@ class Sighting:
     interface: str | None = None
     network: str | None = None
     timestamp: datetime = field(default_factory=lambda: datetime.now(_tz.utc))
+    src_ip: str | None = None
 
 
 @dataclass

@@ -9,6 +9,7 @@ import {
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { FeedStatus, feedLabels, feedState, feedTone, type FeedState } from "@/components/shared/FeedStatus";
 import { InventorySources } from "@/components/InventorySources";
 import { cn } from "@/lib/utils";
 import {
@@ -27,10 +28,10 @@ function formatBytes(bytes: number | null | undefined): string {
 }
 
 const TYPE_COLORS: Record<string, string> = {
-  csv: "text-green-400 border-green-400/30",
-  json: "text-amber-400 border-amber-400/30",
-  text: "text-blue-400 border-blue-400/30",
-  git_multifile: "text-purple-400 border-purple-400/30",
+  csv: "text-success border-green-400/30",
+  json: "text-warning border-amber-400/30",
+  text: "text-info border-blue-400/30",
+  git_multifile: "text-violet border-purple-400/30",
 };
 
 interface SourceSyncState {
@@ -43,12 +44,15 @@ const defaultState: SourceSyncState = { status: "idle", progress: 0, detail: "" 
 
 export default function Sync() {
   const queryClient = useQueryClient();
-  const { data: sourcesData } = useQuery({
+  const { data: sourcesData, isError, refetch } = useQuery({
     queryKey: ["sync-sources"],
-    queryFn: fetchSyncSources,
+    queryFn: fetchSyncSources, refetchInterval: 60000,
   });
 
   const sources = sourcesData?.sources ?? [];
+  const [filter, setFilter] = useState<FeedState | null>(null);
+  const now = Date.now();
+  const visible = filter ? sources.filter(s => feedState(s, now) === filter) : sources;
 
   const [syncStates, setSyncStates] = useState<Record<string, SourceSyncState>>({});
   const [syncAllRunning, setSyncAllRunning] = useState(false);
@@ -239,20 +243,35 @@ export default function Sync() {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Phase A.3 — inventory-source uploads */}
-      <InventorySources />
+    <div className="@container min-w-0 space-y-4">
+      {isError && <div role="status" className="text-sm text-warning">
+        Source status unavailable. <button className="underline" onClick={() => refetch()}>Retry</button>
+      </div>}
+      {!sourcesData && !isError && <p role="status">Loading feeds…</p>}
+      {sourcesData && (
+        <div className="grid grid-cols-2 gap-3 @[710px]:grid-cols-4">
+          {(Object.keys(feedLabels) as FeedState[]).map(state => (
+            <button key={state} aria-pressed={filter === state} onClick={() => setFilter(filter === state ? null : state)}
+              className="border bg-card p-4 text-left hover:border-primary aria-pressed:border-primary">
+              <span className={cn("flex items-center gap-2 text-[13px]", feedTone[state])}>
+                <span className="size-2 shrink-0 bg-current" />{feedLabels[state]}
+              </span>
+              <span className="mt-2 block text-2xl font-semibold tabular-nums">{sources.filter(s => feedState(s, now) === state).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Header */}
-      <div className="flex items-start justify-between">
-        <p className="text-sm text-muted-foreground max-w-xl">
-          Manage the reference databases used for passive device fingerprinting.
-          Sync sources to update OUI lookups, DHCP fingerprints, JA3/JA4 hashes, and more.
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+          Refresh status uses the local sync date and each feed’s interval. A recent sync alone cannot verify a device identity.
+          Older snapshots may only have a file date.
         </p>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
           {syncAllRunning && syncAllProgress.total > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground whitespace-nowrap">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="break-all text-xs text-muted-foreground">
                 {syncAllProgress.detail || `${syncAllProgress.completed} / ${syncAllProgress.total}`}
               </span>
               <div className="w-24 h-1 bg-muted rounded-full overflow-hidden">
@@ -270,7 +289,7 @@ export default function Sync() {
               </div>
             </div>
           )}
-          <Button onClick={handleSyncAll} disabled={syncAllRunning}>
+          <Button onClick={handleSyncAll} disabled={syncAllRunning || !sources.length || sources.some(s => isBusy(s.name))}>
             {syncAllRunning ? (
               <Loader2 size={16} className="mr-2 animate-spin" />
             ) : (
@@ -283,27 +302,30 @@ export default function Sync() {
 
       {/* Sources list */}
       <div className="rounded-xl bg-card border border-border overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3 border-b border-border">
-          <h3 className="text-sm font-semibold">Available Sources</h3>
-          <span className="text-xs text-muted-foreground">{sources.length} sources</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
+          <h3 className="text-sm font-semibold">Fingerprint feeds</h3>
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            {filter && <button className="text-primary" onClick={() => setFilter(null)}>Show all</button>}
+            {visible.length} of {sources.length}
+          </div>
         </div>
 
         <div className="divide-y divide-border">
-          {sources.map((source) => {
+          {visible.map((source) => {
             const state = getState(source.name);
             const busy = isBusy(source.name);
             return (
               <div
                 key={source.name}
                 className={cn(
-                  "flex items-start justify-between px-5 py-4",
+                  "flex items-start justify-between p-4 @[650px]:px-5",
                   state.status === "complete" && "bg-success/[0.03]",
                   state.status === "error" && "bg-destructive/[0.03]",
                   busy && "bg-primary/[0.03]"
                 )}
               >
-                <div className="space-y-1 min-w-0 flex-1 mr-4">
-                  <div className="flex items-center gap-3">
+                <div className="min-w-0 flex-1 space-y-2 mr-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-sm">{source.display_name}</span>
                     <Badge
                       variant="outline"
@@ -317,27 +339,7 @@ export default function Sync() {
                     {state.status === "complete" && <CheckCircle size={14} className="text-success" />}
                     {state.status === "error" && <XCircle size={14} className="text-destructive" />}
                   </div>
-                  <div className="text-xs font-mono text-muted-foreground/60 truncate max-w-[700px]">
-                    {source.url}
-                  </div>
-                  <div className="text-xs text-muted-foreground">{source.description}</div>
-                  {source.freshness ? (
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      <span>Last synced <time dateTime={source.freshness.last_synced_at}>
-                        {new Date(source.freshness.last_synced_at).toLocaleString()}
-                      </time></span>
-                      {source.freshness.entry_count != null && (
-                        <span>{source.freshness.entry_count.toLocaleString()} entries</span>
-                      )}
-                      {source.freshness.upstream_etag && (
-                        <span className="max-w-full truncate font-mono" title={source.freshness.upstream_etag}>
-                          ETag {source.freshness.upstream_etag}
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-muted-foreground">No local snapshot</div>
-                  )}
+                  <FeedStatus source={source} now={now} />
 
                   {/* Progress bar */}
                   {(busy || state.status === "complete" || state.status === "error") && state.detail && (
@@ -384,9 +386,11 @@ export default function Sync() {
         </div>
       </div>
 
+      <InventorySources />
+
       {/* Validation section */}
       <div className="rounded-xl bg-card border border-border overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3 border-b border-border">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} />
             <h3 className="text-sm font-semibold">Data Integrity</h3>
@@ -401,9 +405,8 @@ export default function Sync() {
             <ValidationReport report={validationReport} />
           ) : (
             <div className="text-center py-8 text-muted-foreground">
-              <CheckCircle size={24} className="mx-auto mb-2 text-success" />
               <p className="text-sm font-medium">No integrity report available</p>
-              <p className="text-xs">Run an integrity check to verify data quality against IEEE OUI and RFC specs.</p>
+              <p className="text-xs">Compare inventory records with cached MAC prefixes and vendor names, and check for stale devices.</p>
             </div>
           )}
         </div>

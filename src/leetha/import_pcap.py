@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
+from leetha.capture.packets import frame_interface, frame_time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -41,6 +43,7 @@ def validate_pcap_file(path: Path, max_size_mb: int = DEFAULT_MAX_SIZE_MB) -> st
 
 def _classify_frame(frame, interface_tag: str):
     """Run a raw scapy frame through the parser chain. Returns CapturedPacket(s) or None."""
+    interface_tag = frame_interface(frame, interface_tag)
     for parser in PARSER_CHAIN:
         try:
             result = parser(frame)
@@ -63,61 +66,71 @@ def _classify_frame(frame, interface_tag: str):
     return None
 
 
+def _batches(path, tag):
+    with PcapReader(str(path)) as reader:
+        batch = []
+        for frame in reader:
+            result = _classify_frame(frame, tag)
+            packets = result if isinstance(result, list) else ([result] if result else [])
+            for packet in packets:
+                packet.captured_at = frame_time(frame)
+                packet.raw = None
+            batch.append(packets)
+            if len(batch) == 64:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
+
+
+def _count(path):
+    with PcapReader(str(path)) as reader:
+        return sum(1 for _ in reader)
+
+
 async def process_pcap(
     path: Path,
-    packet_queue: asyncio.Queue,
+    packet_queue,
     on_progress: Callable[[ImportProgress], None] | None = None,
 ) -> ImportProgress:
-    """Import a PCAP file and push parsed packets onto the processing queue.
-
-    Each packet is run through the PARSER_CHAIN and tagged with
-    interface="pcap:<filename>". Successfully parsed packets are
-    enqueued for the standard _process_loop() to handle.
-    """
-    filename = path.name
-    interface_tag = f"pcap:{filename}"
-    progress = ImportProgress(filename=filename)
-
-    # Count total packets first for progress reporting
+    """Stream a bounded batch at a time without blocking the serving loop."""
+    progress = ImportProgress(filename=path.name)
+    batches = _batches(path, f"pcap:{path.name}")
     try:
-        count = 0
-        with PcapReader(str(path)) as reader:
-            for _ in reader:
-                count += 1
-        progress.total_packets = count
-    except Exception as e:
-        logger.warning("Could not count packets in %s: %s", path, e)
-        progress.total_packets = 0
-
-    if on_progress:
-        on_progress(progress)
-
-    # Process packets
-    try:
-        with PcapReader(str(path)) as reader:
-            for frame in reader:
-                try:
-                    result = _classify_frame(frame, interface_tag)
-                    if result is None:
-                        progress.processed += 1
-                        continue
-
-                    packets = result if isinstance(result, list) else [result]
-                    for pkt in packets:
-                        await packet_queue.put(pkt)
-
-                    progress.processed += 1
-                except Exception:
-                    progress.errors += 1
-                    progress.processed += 1
-
-                if on_progress and progress.processed % 500 == 0:
-                    on_progress(progress)
-    except Exception as e:
-        logger.error("Failed to read PCAP %s: %s", path, e)
-
-    progress.done = True
-    if on_progress:
-        on_progress(progress)
-
+        progress.total_packets = await asyncio.to_thread(_count, path)
+        if on_progress:
+            on_progress(progress)
+        while batch := await asyncio.to_thread(next, batches, None):
+            for packets in batch:
+                for pkt in packets:
+                    try:
+                        if callable(packet_queue):
+                            await packet_queue(pkt)
+                        elif isinstance(packet_queue, asyncio.Queue):
+                            await packet_queue.put(pkt)
+                        else:
+                            # A full live queue must yield to HTTP and shutdown.
+                            while True:
+                                if getattr(packet_queue, "closed", False):
+                                    progress.errors += 1
+                                    return progress
+                                try:
+                                    packet_queue.put_nowait(pkt)
+                                    break
+                                except queue.Full:
+                                    await asyncio.sleep(0.01)
+                    except Exception:
+                        progress.errors += 1
+                        logger.warning("Cannot import observation", exc_info=True)
+                progress.processed += 1
+            if on_progress:
+                on_progress(progress)
+    except Exception:
+        progress.errors += 1
+        logger.exception("Failed to read PCAP %s", path)
+    finally:
+        batches.close()
+        progress.done = True
+        if on_progress:
+            on_progress(progress)
     return progress

@@ -10,15 +10,37 @@
 # `command:`. CLI flags always win over env vars. See the commented-out
 # examples below.
 #
-# If you get "readonly database" errors after upgrading, remove the old volume:
-#   docker compose down && docker volume rm leetha_app-storage && docker compose up -d
+# Back up app-storage before upgrading. It holds configuration and keys even
+# when using PostgreSQL. See docs/wiki/Enterprise-Storage.md for migration.
 
 services:
+  postgres:
+    build: ./docker/postgres
+    network_mode: none
+    command: ["postgres", "-c", "listen_addresses="]
+    environment:
+      POSTGRES_DB: leetha
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
+      # initdb requires a password. Peer authentication needs no shared secret.
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+    healthcheck:
+      # Wait for the final server, skipping initdb's temporary postmaster.
+      test: ["CMD-SHELL", "grep -qx postgres /proc/1/comm && gosu postgres pg_isready -q -U postgres -d leetha"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
   leetha:
+    depends_on:
+      postgres:
+        condition: service_healthy
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: leetha
     cap_add:
       - NET_RAW            # Required for packet capture
       - NET_ADMIN          # Required for promiscuous mode + file-capability exec
@@ -28,11 +50,14 @@ services:
                           # with host networking; change LEETHA_PORT instead)
     volumes:
       - app-storage:/home/appuser/.leetha
+      - postgres-socket:/var/run/postgresql:ro
       # - ./tls:/tls:ro                       # mount your own TLS cert+key dir
     environment:
       - LEETHA_DATA_DIR=/home/appuser/.leetha
-      # - LEETHA_HOST=0.0.0.0                 # bind address
-      # - LEETHA_PORT=8443                    # listen port (requires NET_BIND_SERVICE for <1024)
+      - LEETHA_DATABASE_URL=host=/var/run/postgresql dbname=leetha user=leetha
+      - LEETHA_MANAGED_POSTGRES=1
+      - LEETHA_HOST=${LEETHA_HOST:-0.0.0.0}
+      - LEETHA_PORT=${LEETHA_PORT:-443}
       # - LEETHA_NO_TLS=true                  # serve plain HTTP instead of HTTPS
       # - LEETHA_TLS_CERT=/tls/fullchain.pem  # custom TLS cert (default: auto-generated)
       # - LEETHA_TLS_KEY=/tls/privkey.pem     # custom TLS key
@@ -42,13 +67,20 @@ services:
     # command: ["--web", "--port", "8443", "--auth"]
     restart: unless-stopped
     healthcheck:
-      # Picks http vs https and the port from the same env vars leetha uses,
-      # so changing LEETHA_PORT / LEETHA_NO_TLS keeps the healthcheck valid.
-      test: ["CMD-SHELL", "curl -sfk \"$([ \"${LEETHA_NO_TLS:-false}\" = \"true\" ] && echo http || echo https)://localhost:${LEETHA_PORT:-443}/health\""]
-      interval: 30s
+      test:
+        - CMD-SHELL
+        - >-
+          scheme=https;
+          if [ "$${LEETHA_NO_TLS:-false}" = true ]; then scheme=http; fi;
+          curl -fsSk "$$scheme://localhost:$${LEETHA_PORT:-443}/health" |
+          grep -Eq '"ready":[[:space:]]*true'
+      start_period: 15s
+      interval: 15s
       timeout: 5s
       retries: 3
 
 volumes:
+  postgres-data:
+  postgres-socket:
   app-storage:
     driver: local

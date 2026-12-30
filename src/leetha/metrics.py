@@ -62,3 +62,37 @@ def render_metrics() -> bytes:
 def record_finding(rule: str, severity: str) -> None:
     """Increment the finding counter for a specific rule and severity."""
     ALERTS_TOTAL.labels(rule=rule, severity=severity).inc()
+
+
+def capture_metrics(app) -> bytes:
+    """Render a fresh sample. Avoid retaining labels from disconnected sensors."""
+    from leetha.capture.health import runtime_status
+    data = runtime_status(app)
+    gauges = CollectorRegistry()
+    PACKETS_TOTAL.set(app.processed_packets)
+    for key in ("incoming_pps", "processed_pps", "recorded_pps", "drop_percent",
+                "process_rss_bytes", "swap_used_bytes", "database_bytes", "wal_bytes",
+                "free_bytes", "low_disk", "over_limit", "pending_sightings",
+                "worker_alive", "analysis_workers"):
+        Gauge(f"leetha_capture_{key}", key, registry=gauges).set(data[key])
+    for key, value in (("queue_depth", app.packet_queue.qsize()),
+                       ("queue_capacity", app.packet_queue.maxsize),
+                       ("processing_errors", app.processing_errors)):
+        Gauge(f"leetha_capture_{key}", key, registry=gauges).set(value)
+    for key in ("accepted", "dropped", "processed", "recorded", "write_errors",
+                "storage_drops", "worker_restarts", "pool_failures", "shutdown_pending",
+                "exported", "export_errors", "maintenance_errors"):
+        Gauge(f"leetha_capture_{key}_total", key, registry=gauges).set(data["totals"].get(key, 0))
+    for key in ("processing_ms", "write_ms"):
+        latency = Gauge(f"leetha_capture_{key}", key, ["percentile"], registry=gauges)
+        for percentile, value in data[key].items():
+            latency.labels(percentile).set(value)
+    # /metrics is public. Do not expose SSH usernames, device names or upload paths.
+    import hashlib
+    sources = Gauge("leetha_capture_source_packets", "Per input totals",
+                    ["source_id", "stage"], registry=gauges)
+    for name, counts in data["sources"].items():
+        label = hashlib.sha256(name.encode()).hexdigest()[:12]
+        for stage, value in counts.items():
+            sources.labels(label, stage).set(value)
+    return render_metrics() + generate_latest(gauges)

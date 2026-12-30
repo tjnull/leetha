@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sqlite3
 import tempfile
 import time
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from leetha.evidence.models import Evidence
 from leetha.fingerprint.oui import REGISTRY_PLACEHOLDER
+from leetha.store.maintenance import DAY_ACTIVITY, DAY_PROTOCOLS
 from leetha.store.store import Store
 
 
@@ -83,6 +85,14 @@ def run(path: Path, device_count: int, sighting_count: int) -> None:
         )
     ingest_seconds = time.perf_counter() - started
 
+    # Materialize the same aggregate as the maintenance worker for this fixture.
+    # Keep this benchmark independent of background scheduling and pruning.
+    with conn:
+        conn.execute("""CREATE TEMP TABLE sighting_history AS
+                        SELECT substr(timestamp,1,13) AS hour,source,COUNT(*) AS total FROM sightings GROUP BY 1,2""")
+        conn.execute("""CREATE TEMP TABLE capture_offsets AS
+                        SELECT 'hourly' AS stream, COALESCE(MAX(id),0) AS last_id FROM sightings""")
+
     queries = (
         _timed_query(
             conn,
@@ -92,16 +102,18 @@ def run(path: Path, device_count: int, sighting_count: int) -> None:
         ),
         _timed_query(
             conn,
-            "24h activity",
+            "24h activity (raw)",
             "SELECT strftime('%H', timestamp), COUNT(*) FROM sightings "
-            "WHERE timestamp > datetime('now', '-24 hours') GROUP BY 1",
+            "WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') GROUP BY 1",
         ),
         _timed_query(
             conn,
-            "24h protocols",
+            "24h protocols (raw)",
             "SELECT source, COUNT(*) FROM sightings "
-            "WHERE timestamp > datetime('now', '-24 hours') GROUP BY source",
+            "WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') GROUP BY source",
         ),
+        _timed_query(conn, "24h activity (hourly summaries)", DAY_ACTIVITY),
+        _timed_query(conn, "24h protocols (hourly summaries)", DAY_PROTOCOLS),
         _timed_query(
             conn,
             "device drill-down",
@@ -112,7 +124,7 @@ def run(path: Path, device_count: int, sighting_count: int) -> None:
             conn,
             "top connections (indexed columns)",
             "SELECT src_ip, dst_ip, COUNT(*) "
-            "FROM sightings WHERE timestamp > datetime('now', '-24 hours') "
+            "FROM sightings WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') "
             "AND src_ip IS NOT NULL AND dst_ip IS NOT NULL "
             "GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20",
         ),
@@ -189,6 +201,7 @@ def benchmark_oui_upgrade(path: Path, device_count: int) -> None:
 
 
 def main() -> int:
+    os.environ.pop("LEETHA_DATABASE_URL", None)
     parser = argparse.ArgumentParser()
     parser.add_argument("--devices", type=int, default=100_000)
     parser.add_argument("--sightings", type=int, default=1_000_000)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import aiosqlite
+from leetha.store.connection import connect
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -67,8 +67,7 @@ async def _cmd_set_path(args) -> int:
         print(f"Warning: path does not exist yet: {path}")
     cfg = get_config()
     # Use the main leetha DB for importer_config too (Store + Database share paths).
-    conn = await aiosqlite.connect(str(cfg.db_path), isolation_level=None)
-    conn.row_factory = aiosqlite.Row
+    conn = await connect(str(cfg.db_path))
     try:
         repo = ImporterConfigRepository(conn)
         await repo.create_tables()

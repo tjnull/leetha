@@ -18,13 +18,7 @@ import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import {
-  AlertTriangle,
-  Info,
-  ShieldAlert,
-  Zap,
   CheckCircle,
-  LayoutDashboard,
-  Target,
   Ban,
   ChevronDown,
   ChevronUp,
@@ -36,19 +30,13 @@ import {
   Terminal,
   Download,
 } from "lucide-react";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
-} from "recharts";
+import { ExposureOverview, hostKey, type ExposureFilters } from "@/components/findings/ExposureOverview";
+import { LoadState } from "@/components/findings/Summary";
+import { IconDashboard, IconAttackPaths, IconPatterns, IconSettings } from "@/components/layout/SidebarIcons";
 
 // --- Constants ---
 
-const SEVERITY_FILTERS = ["all", "critical", "high", "medium", "low"] as const;
+const SEVERITY_FILTERS = ["all", "critical", "high", "medium", "low", "info"] as const;
 
 const CATEGORY_LABELS: Record<string, string> = {
   name_resolution: "Name Resolution",
@@ -71,25 +59,18 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 const sevBadgeClass: Record<string, string> = {
-  critical: "bg-red-500/15 text-red-400",
-  high: "bg-orange-500/15 text-orange-400",
-  medium: "bg-yellow-500/15 text-yellow-400",
-  low: "bg-blue-500/15 text-blue-400",
-  info: "bg-blue-500/10 text-blue-300",
-};
-
-const statIconClasses: Record<string, string> = {
-  critical: "bg-destructive/10 text-destructive",
-  high: "bg-warning/10 text-warning",
-  medlow: "bg-info/10 text-info",
-  chains: "bg-success/10 text-success",
+  critical: "bg-red-500/15 text-destructive",
+  high: "bg-orange-500/15 text-warning",
+  medium: "bg-yellow-500/15 text-warning",
+  low: "bg-blue-500/15 text-info",
+  info: "bg-blue-500/10 text-violet",
 };
 
 const TABS = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "chains", label: "Attack Chains", icon: Zap },
-  { id: "findings", label: "Findings", icon: Target },
-  { id: "exclusions", label: "Exclusions", icon: Ban },
+  { id: "dashboard", label: "Dashboard", icon: IconDashboard },
+  { id: "chains", label: "Attack Chains", icon: IconAttackPaths },
+  { id: "findings", label: "Findings", icon: IconPatterns },
+  { id: "exclusions", label: "Exclusions", icon: IconSettings },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -172,16 +153,6 @@ function ToolCard({ tool }: { tool: ToolRecommendation }) {
   );
 }
 
-function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: Array<{ value: number }>; label?: string }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2 shadow-md">
-      <p className="text-xs font-medium mb-0.5">{label}</p>
-      <p className="text-sm font-semibold">{payload?.[0]?.value ?? 0} findings</p>
-    </div>
-  );
-}
-
 // --- Main ---
 
 interface AttackSurfaceProps {
@@ -199,7 +170,7 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
     });
   }, [subscribe, queryClient]);
 
-  const { data } = useQuery({
+  const { data, isError, refetch } = useQuery({
     queryKey: ["attack-surface"],
     queryFn: fetchAttackSurface,
     staleTime: 30000,
@@ -228,65 +199,39 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
 
   const findings = data?.findings ?? [];
   const chains = data?.chains ?? [];
-  const summary = data?.summary;
-  const bySev = summary?.by_severity ?? {};
-  const byCat = summary?.by_category ?? {};
+  const [focus, setFocus] = useState<ExposureFilters>({});
   const exclusions = exclusionsData?.exclusions ?? [];
 
-  const criticalCount = bySev.critical ?? 0;
-  const highCount = bySev.high ?? 0;
-  const medLowCount = (bySev.medium ?? 0) + (bySev.low ?? 0) + (bySev.info ?? 0);
-  const chainCount = summary?.chain_count ?? chains.length;
+  function openFindings(filters: ExposureFilters) {
+    setFocus({ host: filters.host, rule: filters.rule });
+    setSeverityFilter(filters.severity ?? "all");
+    setCategoryFilter(filters.category ?? "all");
+    setSearchText("");
+    setActiveTab("findings");
+  }
 
-  // Dashboard: category chart data
-  const categoryChartData = useMemo(() =>
-    Object.entries(byCat).map(([cat, count]) => ({
-      name: CATEGORY_LABELS[cat] ?? cat,
-      count: count as number,
-      color: CATEGORY_COLORS[cat] ?? "#6b7280",
-    })),
-    [byCat]
-  );
-
-  // Dashboard: most affected devices
-  const topDevices = useMemo(() => {
-    const deviceMap = new Map<string, { ip: string; mac: string; count: number; deviceType?: string }>();
-    for (const f of findings) {
-      for (const dev of f.affected_devices ?? []) {
-        const key = dev.ip || dev.mac || "unknown";
-        const existing = deviceMap.get(key);
-        if (existing) {
-          existing.count++;
-        } else {
-          deviceMap.set(key, { ip: dev.ip ?? "", mac: dev.mac ?? "", count: 1, deviceType: dev.hostname });
-        }
-      }
-    }
-    return Array.from(deviceMap.values())
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 10);
+  const categoryChips = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of findings) counts.set(f.category, (counts.get(f.category) ?? 0) + 1);
+    return Array.from(counts, ([key, count]) => ({ key, label: CATEGORY_LABELS[key] ?? key, count }));
   }, [findings]);
-
-  // Findings filter
-  const categoryChips = useMemo(() =>
-    Object.entries(byCat).map(([cat, count]) => ({ key: cat, label: CATEGORY_LABELS[cat] ?? cat, count })),
-    [byCat]
-  );
 
   const filtered = useMemo(() => {
     let result = findings;
+    if (focus.host) result = result.filter(f => f.affected_devices?.some(d => hostKey(d) === focus.host));
+    if (focus.rule) result = result.filter(f => f.rule_id === focus.rule);
     if (severityFilter !== "all") result = result.filter((f) => f.severity === severityFilter);
     if (categoryFilter !== "all") result = result.filter((f) => f.category === categoryFilter);
     if (searchText.trim()) {
-      const q = searchText.toLowerCase();
+      const q = searchText.trim().toLowerCase();
       result = result.filter((f) =>
-        f.title.toLowerCase().includes(q) || f.description.toLowerCase().includes(q) || f.rule_id.toLowerCase().includes(q) ||
+        (f.title || f.name || "").toLowerCase().includes(q) || f.description.toLowerCase().includes(q) || f.rule_id.toLowerCase().includes(q) ||
         f.tools?.some((t) => t.name.toLowerCase().includes(q) || t.command.toLowerCase().includes(q)) ||
-        f.affected_devices?.some((d) => (d.ip ?? "").includes(q) || (d.mac ?? "").includes(q) || (d.hostname ?? "").toLowerCase().includes(q))
+        f.affected_devices?.some((d) => (d.ip ?? "").includes(q) || (d.mac ?? "").toLowerCase().includes(q) || (d.hostname ?? "").toLowerCase().includes(q))
       );
     }
     return result;
-  }, [findings, severityFilter, categoryFilter, searchText]);
+  }, [findings, severityFilter, categoryFilter, searchText, focus]);
 
   const toggleChain = (idx: number) => {
     setExpandedChains((prev) => {
@@ -332,25 +277,25 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="@container min-w-0 space-y-4">
       {/* Tab bar */}
-      <div className="flex items-center border-b border-border">
-        <div className="flex gap-0">
+      <div className="flex items-center overflow-x-auto border-b border-border">
+        <div className="flex w-full flex-wrap gap-3 @[600px]:gap-6">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                aria-pressed={isActive} onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors -mb-px",
+                  "flex shrink-0 items-center gap-2 pb-3 text-xs @[600px]:text-sm font-medium border-b-2 transition-colors",
                   isActive
-                    ? "border-primary text-foreground"
+                    ? "border-primary text-primary"
                     : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
                 )}
               >
-                <Icon size={15} />
+                <Icon size={18} className="hidden @[600px]:block" />
                 {tab.label}
               </button>
             );
@@ -358,159 +303,15 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
         </div>
       </div>
 
-      {/* Tab: Dashboard */}
-      {activeTab === "dashboard" && (
-        <div className="space-y-5">
-          {/* Info card — explains what this page does */}
-          <div className="rounded-xl bg-primary/[0.04] border border-primary/20 p-4">
-            <div className="flex items-start gap-3">
-              <Info size={18} className="text-primary shrink-0 mt-0.5" />
-              <div className="space-y-1.5">
-                <h3 className="text-sm font-semibold">About Attack Path Analysis</h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  Leetha passively analyzes captured network traffic to identify exploitable attack paths at <span className="text-foreground font-medium">Layer 2 (Data Link)</span> and <span className="text-foreground font-medium">Layer 3 (Network)</span>.
-                  This includes ARP spoofing opportunities, DHCP starvation/rogue server attacks, IPv6 Router Advertisement abuse, name resolution poisoning (LLMNR/NBT-NS/mDNS), and cleartext protocol exposure.
-                  Findings are based on real observed traffic — not theoretical vulnerabilities. Attack chains combine multiple findings into actionable exploitation paths with tool commands.
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">ARP / NDP</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">DHCP / DHCPv6</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">LLMNR / NBT-NS</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">mDNS / SSDP</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">IPv6 RA</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">STP</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">SMB / LDAP</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">TLS / HTTP</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Row 1: Compact stat cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {[
-              { key: "critical", label: "CRITICAL", value: criticalCount, icon: ShieldAlert },
-              { key: "high", label: "HIGH", value: highCount, icon: AlertTriangle },
-              { key: "medlow", label: "MEDIUM / LOW", value: medLowCount, icon: Info },
-              { key: "chains", label: "ATTACK CHAINS", value: chainCount, icon: Zap },
-            ].map((s) => (
-              <div key={s.key} className="rounded-lg bg-card border border-border px-4 py-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <s.icon size={15} className={cn(statIconClasses[s.key]?.split(" ").pop())} />
-                  <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">{s.label}</span>
-                </div>
-                <span className="text-xl font-bold">{s.value}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Row 2: Attack Chains — the most important section */}
-          {chains.length > 0 && (
-            <div className="rounded-xl bg-card border border-border overflow-hidden">
-              <div className="px-5 py-3 border-b border-border flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Zap size={15} className="text-warning" />
-                  <h3 className="text-sm font-semibold">Active Attack Chains</h3>
-                </div>
-                <span className="text-xs text-muted-foreground">{chains.length} identified — click to expand</span>
-              </div>
-              <div className="p-4 space-y-3">
-                {chains.map((chain, ci) => (
-                  <CollapsibleChainCard key={ci} chain={chain} index={ci} expanded={expandedChains.has(ci)} onToggle={() => toggleChain(ci)} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Row 3: Network Layer Breakdown — full width */}
-          <div className="rounded-xl bg-card border border-border p-5">
-            <h3 className="text-sm font-semibold mb-1">Network Layer Breakdown</h3>
-            <p className="text-[10px] text-muted-foreground mb-4">Findings grouped by the network layer where the attack vector exists.</p>
-            {categoryChartData.length > 0 ? (
-              <>
-                <div style={{ height: Math.max(categoryChartData.length * 44, 120) }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={categoryChartData} layout="vertical" margin={{ left: 0, right: 15, top: 0, bottom: 0 }}>
-                        <XAxis type="number" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} allowDecimals={false} />
-                        <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: "#a1a1aa" }} tickLine={false} axisLine={false} width={110} />
-                        <Tooltip content={<ChartTooltip />} cursor={{ fill: "rgba(255,255,255,0.03)" }} />
-                        <Bar dataKey="count" radius={[0, 4, 4, 0]} maxBarSize={20}>
-                          {categoryChartData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                  {/* Layer legend */}
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 mt-3 pt-3 border-t border-border">
-                    <div className="text-[10px] text-muted-foreground"><span className="font-semibold text-foreground">Layer 2:</span> ARP spoofing, STP manipulation, VLAN hopping, NDP</div>
-                    <div className="text-[10px] text-muted-foreground"><span className="font-semibold text-foreground">Layer 3:</span> DHCP rogue, IPv6 RA, routing attacks, ICMP redirect</div>
-                    <div className="text-[10px] text-muted-foreground"><span className="font-semibold text-foreground">Name Resolution:</span> LLMNR/NBT-NS/mDNS/WPAD poisoning</div>
-                    <div className="text-[10px] text-muted-foreground"><span className="font-semibold text-foreground">Services:</span> SMB relay, LDAP, cleartext protocols, ICS/SCADA</div>
-                  </div>
-                </>
-              ) : (
-                <p className="text-sm text-muted-foreground py-8 text-center">No findings detected yet. Start a capture to analyze network traffic.</p>
-              )}
-          </div>
-
-          {/* Row 4: Most Exposed Devices — full width */}
-          <div className="rounded-xl bg-card border border-border p-5">
-            <h3 className="text-sm font-semibold mb-1">Most Exposed Hosts</h3>
-            <p className="text-[10px] text-muted-foreground mb-4">Hosts that appear in the most attack findings — highest priority for hardening.</p>
-            {topDevices.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                {topDevices.map((dev, i) => {
-                  const maxCount = topDevices[0]?.count ?? 1;
-                  const pct = (dev.count / maxCount) * 100;
-                  return (
-                    <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-secondary/30 transition-colors">
-                      <span className="text-[10px] font-bold text-muted-foreground w-5 shrink-0">#{i + 1}</span>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-data truncate">{dev.ip || dev.mac}</span>
-                          {dev.deviceType && <span className="text-[10px] text-muted-foreground truncate">{dev.deviceType}</span>}
-                        </div>
-                        <div className="h-1 bg-muted/50 rounded-full mt-1 overflow-hidden">
-                          <div className="h-full rounded-full bg-destructive/60" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                      <span className="text-xs font-bold text-destructive shrink-0">{dev.count}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-8 text-center">No affected hosts found yet.</p>
-            )}
-          </div>
-
-          {/* Row 4: Top Findings preview */}
-          {findings.length > 0 && (
-            <div className="rounded-xl bg-card border border-border p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold">Highest Severity Findings</h3>
-                <button onClick={() => setActiveTab("findings")} className="text-xs text-primary hover:underline">View all {findings.length} findings</button>
-              </div>
-              <div className="space-y-2">
-                {[...findings].sort((a, b) => {
-                  const order: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-                  return (order[a.severity] ?? 9) - (order[b.severity] ?? 9);
-                }).slice(0, 5).map((f) => (
-                  <div key={f.rule_id} className="flex items-center gap-3 px-3 py-2 rounded-lg bg-secondary/30 border border-border">
-                    <SeverityBadge severity={f.severity} />
-                    <span className="text-xs font-mono text-muted-foreground">{f.rule_id}</span>
-                    <span className="text-sm font-medium flex-1 truncate">{f.title}</span>
-                    <span className="text-xs text-muted-foreground shrink-0">{f.affected_devices?.length ?? 0} hosts</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+      {activeTab !== "exclusions" && !data && <LoadState error={isError} retry={refetch} />}
+      {data && isError && <p role="status" className="text-sm text-warning">Refresh failed. Showing the previous report.</p>}
+      {activeTab === "dashboard" && data && (
+        <ExposureOverview findings={findings} labels={CATEGORY_LABELS} chainCount={chains.length}
+          open={openFindings} chains={() => setActiveTab("chains")} />
       )}
 
       {/* Tab: Attack Chains */}
-      {activeTab === "chains" && (
+      {activeTab === "chains" && data && (
         <div className="rounded-xl bg-card border border-border overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border">
             <h3 className="text-sm font-semibold">Attack Chains</h3>
@@ -539,12 +340,17 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
       )}
 
       {/* Tab: Findings */}
-      {activeTab === "findings" && (
+      {activeTab === "findings" && data && (
         <div className="rounded-xl bg-card border border-border overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border flex-wrap gap-2">
             <h3 className="text-sm font-semibold">
               Findings <span className="text-muted-foreground font-normal">({filtered.length})</span>
             </h3>
+            {(focus.host || focus.rule || severityFilter !== "all" || categoryFilter !== "all" || searchText) && (
+              <button className="break-all text-xs text-primary" onClick={() => openFindings({})}>
+                {focus.host || focus.rule ? `${focus.host || focus.rule} · ` : ""}Reset filters
+              </button>
+            )}
             <div className="flex flex-wrap gap-1">
               <button
                 className={cn(
@@ -583,9 +389,9 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
                 className="pl-9 bg-secondary border-border"
               />
             </div>
-            <ToggleGroup type="single" value={severityFilter} onValueChange={(v) => v && setSeverityFilter(v)} className="gap-1">
+            <ToggleGroup type="single" value={severityFilter} onValueChange={(v) => v && setSeverityFilter(v)} className="flex-wrap gap-1">
               {SEVERITY_FILTERS.map((f) => (
-                <ToggleGroupItem key={f} value={f} className="text-xs capitalize px-3 py-1 h-8">{f}</ToggleGroupItem>
+                <ToggleGroupItem key={f} value={f} className="text-xs capitalize px-2 py-1 h-8">{f}</ToggleGroupItem>
               ))}
             </ToggleGroup>
           </div>
@@ -594,7 +400,7 @@ export default function AttackSurface({ subscribe }: AttackSurfaceProps) {
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
                 <CheckCircle size={28} className="mb-2 text-success" />
                 <p className="text-sm font-medium">No findings</p>
-                <p className="text-xs">No attack surface findings detected from captured data.</p>
+                <p className="text-xs">No findings match the current view.</p>
               </div>
             ) : (
               <div className="space-y-3">
@@ -708,7 +514,7 @@ function CollapsibleChainCard({
         {chain.chain_id && <span className="text-[10px] font-mono text-muted-foreground/60">{chain.chain_id}</span>}
         <span className="font-semibold text-sm flex-1 min-w-0 truncate">{chain.name}</span>
         {chain.interface && (
-          <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-blue-500/15 text-blue-400">{chain.interface}</span>
+          <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-blue-500/15 text-info">{chain.interface}</span>
         )}
         <span className="text-xs text-muted-foreground">{triggeredCount} finding{triggeredCount !== 1 ? "s" : ""}</span>
         {expanded ? <ChevronUp size={16} className="text-muted-foreground shrink-0" /> : <ChevronDown size={16} className="text-muted-foreground shrink-0" />}
@@ -821,8 +627,8 @@ function CollapsibleFindingCard({
         className="w-full flex items-center gap-2 flex-wrap px-4 py-3 text-left hover:bg-secondary/50 transition-colors"
       >
         <SeverityBadge severity={finding.severity} />
-        <span className="text-[10px] font-mono text-muted-foreground/50">{finding.rule_id}</span>
-        <span className="font-semibold text-sm flex-1 min-w-0 truncate">{finding.title || finding.name}</span>
+        <span className="text-[11px] break-all font-mono text-muted-foreground">{finding.rule_id}</span>
+        <span className="order-last w-full break-words text-sm font-semibold @[680px]:order-none @[680px]:flex-1">{finding.title || finding.name || finding.rule_id}</span>
         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border text-muted-foreground" style={{ borderColor: `${catColor}40`, color: catColor }}>
           {CATEGORY_LABELS[finding.category] ?? finding.category}
         </span>

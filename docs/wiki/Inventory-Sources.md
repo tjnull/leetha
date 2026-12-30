@@ -98,7 +98,7 @@ Repository API (`ImporterConfigRepository`): `get(name)`, `upsert(cfg)`, `list_a
 
 ### Credentials
 
-`leetha/inventory/credentials.py` — AES-GCM encrypted-at-rest secret store. Secrets live in `<data_dir>/secrets.db` (sqlite), encrypted with a 256-bit key at `<data_dir>/secrets.key` (chmod 600, auto-generated on first use).
+`leetha/inventory/credentials.py` — AES-GCM encrypted-at-rest secret store. Secrets live in PostgreSQL or, in standalone SQLite mode, `<data_dir>/secrets.db`, encrypted with a 256-bit key at `<data_dir>/secrets.key` (chmod 600, auto-generated on first use).
 
 **Env-var override:** `LEETHA_<NAME>_SECRET` wins over any stored value. Useful for CI, containers, and ephemeral deployments that shouldn't write secrets to disk.
 
@@ -174,7 +174,7 @@ Max upload size 5 MB. Binary/malformed content parses to `imported: 0` (not 500)
 
 ### Web UI
 
-**Sync page → Inventory Sources card.** Shows the DHCP lease file importer with a file-upload input and a status line reporting the last upload's result.
+**[Sources](Web-Dashboard.md#sources) → Inventory Sources.** Shows the DHCP lease file importer with a file-upload input and a status line reporting the last upload's result.
 
 ---
 

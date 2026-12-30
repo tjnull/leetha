@@ -34,6 +34,35 @@ def test_capture_queue_counts_drops_and_releases_raw_frame():
     assert capture.dropped_packets == 1
 
 
+@pytest.mark.parametrize("protocol", [
+    "dns", "dns_answer", "ip_observed", "service_banner", "unclassified",
+])
+def test_queue_overflow_does_not_suppress_next_observation(protocol):
+    capture = PacketCapture()
+    queue = Queue(maxsize=1)
+    capture._output = queue
+    queue.put_nowait("busy")
+
+    class Frame(bytes):
+        src = "c4:4f:d5:41:83:ef"
+
+    def classify(frame):
+        if protocol == "unclassified":
+            return None
+        return _packet(protocol, "192.168.1.1")
+
+    capture._classify = classify
+    frame = Frame(b"test")
+    capture._ingest(frame)
+    assert queue.get_nowait() == "busy"
+    assert capture.dropped_packets == 1
+    capture._ingest(frame)
+    assert queue.get_nowait().protocol == protocol
+    capture._ingest(frame)
+    assert queue.empty()
+    assert capture.dropped_packets == 1
+
+
 @pytest.mark.asyncio
 async def test_gateway_offer_still_gets_oui_evidence():
     match = SimpleNamespace(source="oui", match_type="exact", confidence=.95,
@@ -63,7 +92,9 @@ def test_gateway_rejects_routed_host_fingerprints():
 
 @pytest.mark.asyncio
 async def test_forwarded_tcp_evidence_never_enters_gateway_verdict():
-    pipeline = Pipeline(_Store())
+    # A locally synced OUI feed may identify this gateway independently.
+    # Isolate the forwarded TCP evidence under test.
+    pipeline = Pipeline(_Store(), lookup=SimpleNamespace(match_mac=lambda mac: []))
     mac = "c4:4f:d5:41:83:ef"
     pipeline._gateway_macs.add(mac)
     pipeline._gateway_ips[mac].add("192.168.1.1")

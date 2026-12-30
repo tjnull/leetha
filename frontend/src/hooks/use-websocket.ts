@@ -6,6 +6,8 @@ export type WsStatus = "connecting" | "connected" | "reconnecting" | "idle";
 export interface WsMessage {
   type?: string;
   device?: Record<string, unknown>;
+  // Latest observation per source in the batch, independent of the last device.
+  sightings?: ReadonlyMap<string, number>;
   alerts?: Array<Record<string, unknown>>;
   packet?: Record<string, unknown>;
   matches?: Array<Record<string, unknown>>;
@@ -22,6 +24,12 @@ export interface WsMessage {
   total?: number;
   done?: boolean;
   errors?: number;
+}
+
+export function observationTime(value: unknown): number {
+  if (typeof value !== "string" || !value) return NaN;
+  // Older records have naive UTC timestamps.
+  return Date.parse(/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + "Z");
 }
 
 type WsHandler = (msg: WsMessage) => void;
@@ -41,6 +49,7 @@ export function useWebSocket(path = "/ws") {
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const batchDevice = useRef<Record<string, unknown> | null>(null);
+  const sightings = useRef(new Map<string, number>());
   const mountedRef = useRef(true);
   const retryCount = useRef(0);
   const pathRef = useRef(path);
@@ -111,13 +120,21 @@ export function useWebSocket(path = "/ws") {
       // Device — batch, flush max 1/sec
       if (data.device) {
         batchDevice.current = data.device;
+        const mac = data.packet?.src_mac ?? data.device.mac;
+        const seen = observationTime(data.packet?.timestamp ?? data.device.last_seen);
+        if (typeof mac === "string" && Number.isFinite(seen) && seen <= Date.now()) {
+          const key = mac.toLowerCase();
+          sightings.current.set(key, Math.max(seen, sightings.current.get(key) ?? 0));
+        }
         if (!flushTimer.current) {
           flushTimer.current = setTimeout(() => {
             flushTimer.current = null;
             const dev = batchDevice.current;
             batchDevice.current = null;
             if (dev && mountedRef.current) {
-              dispatch({ device: dev });
+              const batch = sightings.current;
+              sightings.current = new Map();
+              dispatch({ device: dev, sightings: batch });
             }
           }, 1000);
         }
@@ -128,6 +145,8 @@ export function useWebSocket(path = "/ws") {
   const disconnectWs = useCallback(() => {
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
     if (flushTimer.current) { clearTimeout(flushTimer.current); flushTimer.current = null; }
+    batchDevice.current = null;
+    sightings.current.clear();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;

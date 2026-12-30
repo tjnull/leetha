@@ -30,18 +30,17 @@ class IdentityShiftRule(RuleBase):
     severity = "critical"
 
     async def evaluate(self, host: Host, verdict: Verdict, store) -> Finding | None:
+        age = (datetime.now(timezone.utc) - host.discovered_at).total_seconds()
+        if age < _GRACE_PERIOD_SECONDS or verdict.certainty < _MIN_CERTAINTY:
+            return None
         existing = await store.verdicts.find_by_addr(host.hw_addr)
         if existing is None:
             return None
 
-        if existing.certainty < _MIN_CERTAINTY or verdict.certainty < _MIN_CERTAINTY:
+        if existing.certainty < _MIN_CERTAINTY:
             return None
 
         if len(existing.evidence_chain) < _MIN_EVIDENCE_COUNT:
-            return None
-
-        age = (datetime.now(timezone.utc) - host.discovered_at).total_seconds()
-        if age < _GRACE_PERIOD_SECONDS:
             return None
 
         now = time.monotonic()
@@ -137,7 +136,7 @@ class AddrConflictRule(RuleBase):
         # Only consider recently-active hosts to avoid stale conflicts
         cursor = await store.connection.execute(
             "SELECT hw_addr FROM hosts WHERE ip_addr = ? AND hw_addr != ? "
-            "AND last_active > datetime('now', '-5 minutes')",
+            "AND last_active > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-5 minutes')",
             (host.ip_addr, host.hw_addr),
         )
         conflicts = await cursor.fetchall()

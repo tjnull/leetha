@@ -6,102 +6,68 @@ import {
   Controls,
   MiniMap,
   Background,
-  useNodesState,
-  useEdgesState,
   useReactFlow,
+  useStore,
+  getNodesBounds,
   ReactFlowProvider,
-  type Node,
   type Edge,
-  type NodeMouseHandler,
   type Connection,
   BackgroundVariant,
+  ConnectionLineType,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import ELK from "elkjs/lib/elk.bundled.js";
+import { MapKey } from "@/components/topology/MapKey";
+import { TopologyEdge, type MapEdge } from "@/components/topology/TopologyEdge";
+import { deviceArtwork, MapIcon, MapIconFilter } from "@/components/topology/MapIcon";
+import { DeviceSearch, GroupDialog } from "@/components/topology/DeviceSearch";
+import { buildMap, deviceName, linkStyle, neighbourhood, type MapItem } from "@/components/topology/graph";
+import { useMapActivity } from "@/components/topology/useMapActivity";
+import { useMapLayout } from "@/components/topology/useMapLayout";
 import {
   fetchTopology, createTopologyOverride, deleteTopologyOverride,
   fetchTopologyShareStatus, createTopologyShareLink, revokeTopologyShareLink,
 } from "@/lib/api";
+import { useTheme } from "@/providers/theme-provider";
 import { toast } from "sonner";
-import { TopologyNode } from "@/components/topology/TopologyNode";
+import { TopologyNode, itemLabel, type MapNode } from "@/components/topology/TopologyNode";
 import { DeviceDrawer } from "@/components/shared/DeviceDrawer";
 import { DEVICE_TYPE_COLORS } from "@/lib/constants";
-import { Loader2, Filter, ChevronDown, Maximize, X, Download, Share2, Copy } from "lucide-react";
+import { Loader2, Filter, ChevronDown, Maximize, X, Download, Share2, Copy, ArrowRightFromLine, ArrowDownFromLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-const elk = new ELK();
-
 const nodeTypes = { topology: TopologyNode };
+const edgeTypes = { topology: TopologyEdge };
+const emptyGraph = { nodes: [], edges: [], subnets: [] };
+const fitOptions = { padding: 0.16, maxZoom: 1.35 };
 
-async function computeElkLayout(
-  nodes: Node[],
-  edges: Edge[],
-  containerWidth: number,
-  containerHeight: number,
-): Promise<Node[]> {
-  // Target a balanced aspect ratio closer to the viewport
-  const ratio = Math.max(containerWidth / Math.max(containerHeight, 1), 0.8);
-  // Limit columns for client nodes to prevent ultra-wide single rows
-  // Map tiers to partition indices for strict layer ordering
-  const TIER_PARTITION: Record<string, number> = {
-    internet: 0,
-    gateway: 1,
-    vlan: 2,
-    infrastructure: 3,
-    client: 4,
-  };
+function MapGrid() {
+  // Prevent a dense grid from swallowing the edges at overview scales.
+  const gap = useStore(state => 48 * Math.max(1, Math.ceil(.6 / state.transform[2])));
+  return <Background variant={BackgroundVariant.Dots} gap={gap} size={1.5} color="hsl(var(--muted-foreground) / .22)" />;
+}
 
-  const elkGraph = {
-    id: "root",
-    layoutOptions: {
-      "elk.algorithm": "layered",
-      "elk.direction": "DOWN",
-      "elk.spacing.nodeNode": "40",
-      "elk.layered.spacing.baseValue": "70",
-      "elk.spacing.edgeNode": "25",
-      "elk.edgeRouting": "ORTHOGONAL",
-      "elk.layered.mergeEdges": "true",
-      "elk.layered.wrapping.strategy": "MULTI_EDGE",
-      "elk.layered.wrapping.additionalEdgeSpacing": "15",
-      "elk.layered.wrapping.correctionFactor": "1.5",
-      "elk.aspectRatio": String(Math.min(ratio, 1.2)),
-      "elk.layered.compaction.postCompaction.strategy": "EDGE_LENGTH",
-      "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-      "elk.partitioning.activate": "true",
-    },
-    children: nodes.map((n) => {
-      const tier = n.data?.tier as string | undefined;
-      const partition = TIER_PARTITION[tier ?? ""] ?? 4;
-      const opts = { "elk.partitioning.partition": String(partition) };
-      if (n.id === "internet") return { id: n.id, width: 160, height: 130, layoutOptions: opts };
-      if (n.data.is_gateway) return { id: n.id, width: 200, height: 160, layoutOptions: opts };
-      if (n.data.is_infrastructure) return { id: n.id, width: 185, height: 140, layoutOptions: opts };
-      return { id: n.id, width: 170, height: 130, layoutOptions: opts };
-    }),
-    edges: edges.map((e, i) => ({
-      id: `elk-${i}`,
-      sources: [e.source],
-      targets: [e.target],
-    })),
-  };
-
-  try {
-    const layout = await elk.layout(elkGraph);
-    return nodes.map((node) => {
-      const elkNode = layout.children?.find((n) => n.id === node.id);
-      return {
-        ...node,
-        position: { x: elkNode?.x ?? 0, y: elkNode?.y ?? 0 },
-      };
-    });
-  } catch {
-    // Fallback: simple grid layout if ELK fails
-    const cols = Math.max(Math.ceil(Math.sqrt(nodes.length)), 3);
-    return nodes.map((node, i) => ({
-      ...node,
-      position: { x: (i % cols) * 200, y: Math.floor(i / cols) * 150 },
-    }));
-  }
+function MapOverview({ nodes }: { nodes: MapNode[] }) {
+  const bounds = useMemo(() => getNodesBounds(nodes), [nodes]);
+  const clipped = useStore(({ transform: [x, y, zoom], width, height }) =>
+    x + bounds.x * zoom < 0 || y + bounds.y * zoom < 0 ||
+    x + (bounds.x + bounds.width) * zoom > width ||
+    y + (bounds.y + bounds.height) * zoom > height);
+  return clipped ? <MiniMap<MapNode>
+    position="bottom-right"
+    pannable zoomable
+    className="hidden @[780px]:block"
+    nodeColor={(n: MapNode) => "device" in n.data.item
+      ? DEVICE_TYPE_COLORS[n.data.item.device.type] ?? "#8193ad" : "hsl(var(--violet))"}
+    maskColor="hsl(var(--background) / .55)"
+    nodeBorderRadius={0}
+    nodeStrokeWidth={0}
+    style={{
+      background: "hsl(var(--card))",
+      border: "1px solid hsl(var(--border))",
+      width: 180,
+      height: 120,
+    }}
+  /> : null;
 }
 
 interface TopologyInnerProps {
@@ -110,23 +76,19 @@ interface TopologyInnerProps {
 
 function TopologyInner({ subscribe }: TopologyInnerProps) {
   const queryClient = useQueryClient();
+  const { theme } = useTheme();
 
-  useEffect(() => {
-    return subscribe((msg) => {
-      if (msg.device) {
-        queryClient.invalidateQueries({ queryKey: ["topology"] });
-      }
-    });
-  }, [subscribe, queryClient]);
-
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["topology"],
     queryFn: fetchTopology,
     refetchInterval: 15000,
   });
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [grouped, setGrouped] = useState(true);
+  const [horizontal, setHorizontal] = useState(false);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [groupId, setGroupId] = useState<string | null>(null);
   const [drawerMac, setDrawerMac] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -164,7 +126,8 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   }, []);
   const filterRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const { fitView } = useReactFlow();
+  const { fitView, getNode, setCenter } = useReactFlow();
+  const shareRef = useRef<HTMLDivElement>(null);
 
   // Filters
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
@@ -172,7 +135,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
 
   // Context menu for manual edge deletion
   const [contextMenu, setContextMenu] = useState<{
-    x: number; y: number; edgeId: string; childMac: string;
+    x: number; y: number; childMac: string;
   } | null>(null);
 
   const activeFilterCount = hiddenTypes.size + hiddenSubnets.size;
@@ -180,18 +143,22 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   // Close filter dropdown when clicking outside
   useEffect(() => {
     function handleClick(e: MouseEvent) {
+      if (shareRef.current && !shareRef.current.contains(e.target as HTMLElement)) {
+        setShareOpen(false);
+      }
       if (filterRef.current && !filterRef.current.contains(e.target as HTMLElement)) {
         setFilterOpen(false);
       }
     }
-    if (filterOpen) document.addEventListener("mousedown", handleClick);
+    if (filterOpen || shareOpen) document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, [filterOpen]);
+  }, [filterOpen, shareOpen]);
 
   const deviceTypes = useMemo(() => {
     if (!data) return [];
     const counts: Record<string, number> = {};
     for (const n of data.nodes) {
+      if (n.id === "internet") continue;
       const t = n.type || "unknown";
       counts[t] = (counts[t] || 0) + 1;
     }
@@ -200,108 +167,97 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
 
   const subnets = useMemo(() => data?.subnets ?? [], [data]);
 
+  const map = useMemo(() => buildMap(data ?? emptyGraph, hiddenTypes, hiddenSubnets, grouped, focusId),
+    [data, hiddenTypes, hiddenSubnets, grouped, focusId]);
+  const recent = useMapActivity(map.items, subscribe);
+  const { boxes, routes, onNodesChange, pending } = useMapLayout(map.items, map.drawn, horizontal);
+  const items = useMemo(() => new Map(map.items.map(item => [item.id, item])), [map.items]);
+  const activeId = focusId ?? (hoverId && items.has(hoverId) ? hoverId : null);
+  const neighbours = useMemo(() => activeId ? neighbourhood(map.drawn, activeId) : null, [map.drawn, activeId]);
+  const group = groupId && items.get(groupId);
+  const focused = focusId && items.get(focusId);
+  const hasDevices = map.devices.length > 0;
+  const online = map.devices.filter(d => d.is_online).length;
+  const offline = map.devices.filter(d => d.is_online === false).length;
+
+  function locate(id: string) {
+    setGroupId(null);
+    setHoverId(null);
+    setFocusId(id);
+    if (id === focusId) centreDevice(id);
+  }
+
+  const centreDevice = useCallback((id: string) => {
+    const node = getNode(id);
+    if (!node) return;
+    setCenter(node.position.x + (node.width ?? 0) / 2, node.position.y + (node.height ?? 0) / 2, { zoom: 1.18 });
+  }, [getNode, setCenter]);
+
   useEffect(() => {
-    if (!data) return;
+    if (focusId && !items.has(focusId)) setFocusId(null);
+    if (groupId && !items.has(groupId)) setGroupId(null);
+  }, [focusId, groupId, items]);
 
-    const visibleNodes = data.nodes.filter((n) => {
-      if (hiddenTypes.has(n.type || "unknown")) return false;
-      if (n.subnet && hiddenSubnets.has(n.subnet)) return false;
-      return true;
-    });
-
-    const visibleIds = new Set(visibleNodes.map((n) => n.id));
-
-    const rfNodes: Node[] = visibleNodes.map((n) => {
-      const tier = (n as any).tier as string | undefined;
-      return {
-        id: n.id,
-        type: "topology",
-        position: { x: 0, y: 0 },
-        data: {
-          type: n.type,
-          hostname: n.hostname,
-          ip: n.ip,
-          manufacturer: n.manufacturer,
-          confidence: n.confidence,
-          is_gateway: n.is_gateway,
-          is_infrastructure: n.is_infrastructure,
-          is_online: (n as any).is_online,
-          os_family: n.os_family,
-          connection_type: (n as any).connection_type,
-          is_self: (n as any).is_self,
-          all_ips: (n as any).all_ips,
-          tier,
-        },
-      };
-    });
-
-    const rfEdges: Edge[] = data.edges
-      .filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target))
-      .map((e, i) => {
-        const t = e.type;
-        let stroke = "#475569";
-        let strokeWidth = 1;
-        let strokeDasharray: string | undefined;
-        let animated = false;
-
-        if (t === "wan_link") {
-          stroke = "#f97316"; strokeWidth = 3; animated = true;  // Orange — Internet to gateway
-        } else if (t === "trunk_link") {
-          stroke = "#3b82f6"; strokeWidth = 3; animated = true;  // Blue thick — core infra
-        } else if (t === "vlan_link") {
-          stroke = "#3b82f6"; strokeWidth = 2; animated = true;
-        } else if (t === "infra_link") {
-          stroke = "#3b82f6"; strokeWidth = 2; animated = true;
-        } else if (t === "lldp") {
-          stroke = "#22d3ee"; strokeWidth = 2; animated = true;  // Cyan — LLDP neighbor
-        } else if (t === "wireless_link") {
-          stroke = "#22d3ee"; strokeWidth = 1.5; strokeDasharray = "6 3"; animated = true;  // Cyan dashed — wireless
-        } else if (t === "vm_link") {
-          stroke = "#a855f7"; strokeWidth = 1.5; strokeDasharray = "4 3"; animated = true;  // Purple dashed — VM to host
-        } else if (t === "client_link") {
-          stroke = "#64748b"; strokeWidth = 1.5; strokeDasharray = "5 4";  // Gray dashed — wired client
-        } else if (t === "member") {
-          stroke = "#475569"; strokeWidth = 1; strokeDasharray = "4 4";
-        } else if (t === "manual_link") {
-          stroke = "#ffffff"; strokeWidth = 2.5; animated = true;
-        }
-
-        const isManual = t === "manual_link";
-        return {
-          id: `e-${i}`,
-          source: e.source,
-          target: e.target,
-          type: "smoothstep",
-          style: { stroke, strokeWidth, strokeDasharray },
-          animated,
-          ...(isManual ? {
-            label: "📌",
-            labelStyle: { fontSize: 12 },
-            labelBgStyle: { fill: "transparent" },
-          } : {}),
-        };
+  // Keep search centred when its detail bar changes the size of the canvas.
+  // Nothing here depends on presence, labels or polling timestamps.
+  useEffect(() => {
+    const canvas = containerRef.current;
+    if (pending || !canvas || !hasDevices) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (focusId) centreDevice(focusId);
+        else fitView(fitOptions);
       });
-
-    const cw = containerRef.current?.clientWidth ?? 1200;
-    const ch = containerRef.current?.clientHeight ?? 800;
-    computeElkLayout(rfNodes, rfEdges, cw, ch).then((layouted) => {
-      setNodes(layouted);
-      setEdges(rfEdges);
-      setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50);
     });
-  }, [data, hiddenTypes, hiddenSubnets]);
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [routes, pending, focusId, fitView, centreDevice, hasDevices]);
 
-  const onNodeClick: NodeMouseHandler = useCallback((_event, node) => {
-    // Only open drawer for actual device nodes
-    if (!node.id.startsWith("subnet:") && node.id !== "internet") {
-      setDrawerMac(node.id);
-    }
+  const openItem = useCallback((item: MapItem) => {
+    setHoverId(null);
+    if ("members" in item) setGroupId(item.id);
+    else if (item.id !== "internet" && !item.id.startsWith("subnet:")) setDrawerMac(item.id);
   }, []);
+
+  const nodes = useMemo<MapNode[]>(() => pending ? [] : boxes.map(box => {
+    const item = items.get(box.id)!;
+    return {
+      ...box, type: "topology", ariaLabel: itemLabel(item), connectable: "device" in item,
+      data: { item, horizontal, open: openItem, active: activeId === item.id,
+        muted: !!neighbours && !neighbours.has(item.id) },
+    };
+  }), [boxes, pending, items, horizontal, activeId, neighbours, openItem]);
+
+  const edges = useMemo<MapEdge[]>(() => pending ? [] : map.drawn.map((link, i) => {
+    const style = linkStyle(link.type);
+    const highlighted = activeId === link.source || activeId === link.target;
+    const from = items.get(link.source)!;
+    const to = items.get(link.target)!;
+    const endpoints = [from, to].map(item => "device" in item ? deviceName(item.device) : itemLabel(item)).join(" → ");
+    const activity = recent.has(link.target);
+    const description = [endpoints, style.label, link.port_id, activity && "Recent device activity", link.type === "manual_link" && "Right-click to remove override"]
+      .filter(Boolean).join(" · ");
+    return {
+      id: String(i), type: "topology", source: link.source, target: link.target,
+      ariaLabel: description, zIndex: highlighted ? 1 : 0,
+      data: { activity, points: routes?.paths[i] ?? [], description },
+      style: {
+        stroke: style.color, strokeWidth: highlighted ? 3.5 : 2.2, strokeDasharray: style.dash,
+        opacity: activeId && !highlighted ? .15 : 1,
+      },
+    };
+  }), [map.drawn, pending, routes, activeId, items, recent]);
 
   const onConnect = useCallback(
     async (connection: Connection) => {
       if (!connection.source || !connection.target) return;
-      // User drags from child's bottom handle (source) to parent's top handle (target)
+      // Override API takes the dragged child first.
+      if (connection.source === "internet" || connection.source === connection.target) return;
       const childMac = connection.source;
       const parentMac = connection.target;
       try {
@@ -318,10 +274,9 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   const onEdgeContextMenu = useCallback(
     (event: React.MouseEvent, edge: Edge) => {
       event.preventDefault();
-      // Only show context menu for manual edges (white stroke)
-      const edgeStroke = (edge.style as Record<string, unknown> | undefined)?.stroke;
-      if (edgeStroke !== "#ffffff") return;
-      setContextMenu({ x: event.clientX, y: event.clientY, edgeId: edge.id, childMac: edge.target });
+      // Only show the context menu for manual links.
+      if (edge.data?.kind !== "manual_link") return;
+      setContextMenu({ x: event.clientX, y: event.clientY, childMac: edge.target });
     },
     [],
   );
@@ -347,6 +302,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   }, [contextMenu]);
 
   const toggleType = (type: string) => {
+    setFocusId(null);
     setHiddenTypes((prev) => {
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
@@ -356,6 +312,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   };
 
   const toggleSubnet = (subnet: string) => {
+    setFocusId(null);
     setHiddenSubnets((prev) => {
       const next = new Set(prev);
       if (next.has(subnet)) next.delete(subnet);
@@ -365,58 +322,37 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   };
 
   const clearFilters = () => {
+    setFocusId(null);
     setHiddenTypes(new Set());
     setHiddenSubnets(new Set());
   };
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center flex-1 min-h-0 -m-6">
+      <div className="flex items-center justify-center flex-1 min-h-0 -m-4 sm:-m-6">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
-  return (
-    <div ref={containerRef} className="relative flex-1 min-h-0 -m-6">
-      {/* Full-width topology canvas */}
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeClick={onNodeClick}
-        onConnect={onConnect}
-        onEdgeContextMenu={onEdgeContextMenu}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1.5 }}
-        minZoom={0.15}
-        maxZoom={3}
-        colorMode="dark"
-        proOptions={{ hideAttribution: true }}
-        connectionLineStyle={{ stroke: "#ffffff", strokeWidth: 2 }}
-      >
-        <Controls position="bottom-left" />
-        <MiniMap
-          position="top-right"
-          nodeColor={(n) => DEVICE_TYPE_COLORS[(n.data as any)?.type] ?? "#64748b"}
-          maskColor="rgba(0,0,0,0.55)"
-          nodeBorderRadius={3}
-          nodeStrokeWidth={0}
-          style={{
-            background: "rgba(15, 15, 30, 0.85)",
-            backdropFilter: "blur(8px)",
-            borderRadius: "10px",
-            border: "1px solid rgba(255,255,255,0.08)",
-            boxShadow: "0 4px 20px rgba(0,0,0,0.4)",
-            width: 180,
-            height: 120,
-          }}
-        />
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#ffffff08" />
-      </ReactFlow>
+  if (!data && isError) {
+    return <div className="m-auto space-y-3 text-center">
+      <p>Network map unavailable</p>
+      <Button variant="outline" onClick={() => refetch()}>Retry</Button>
+    </div>;
+  }
 
+  return (
+    <div className="@container relative -m-4 flex min-h-0 flex-1 flex-col sm:-m-6"
+      onKeyDown={e => {
+        if (e.key === "Escape") {
+          setFilterOpen(false);
+          setShareOpen(false);
+          setContextMenu(null);
+          if (!drawerMac && !groupId) setFocusId(null);
+        }
+      }}>
+      <MapIconFilter />
       {/* Right-click context menu for manual edges */}
       {contextMenu && (
         <div
@@ -433,41 +369,57 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
         </div>
       )}
 
-      {/* Floating toolbar — top left */}
-      <div className="absolute top-3 left-3 flex items-center gap-2 z-10">
-        {/* Export the current map as SVG for reports and tickets */}
+      <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-2 border-b bg-card p-3 @[680px]:px-5">
+        <DeviceSearch devices={map.devices} locate={locate} />
+        {map.canGroup && <div className="flex border bg-background" role="group" aria-label="Map detail">
+          {([true, false] as const).map(value => {
+            const label = value ? "Grouped" : "Devices";
+            return (
+              <button key={label} className="flex h-8 items-center gap-2 px-2.5 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                title={value ? "Group similar endpoints" : "Show individual devices"} aria-label={label}
+                aria-pressed={grouped === value} onClick={() => { setGrouped(value); setFocusId(null); }}>
+                <MapIcon artwork={value ? "group" : "devices"} size={19} /><span className="hidden @[870px]:inline">{label}</span>
+              </button>
+            );
+          })}
+        </div>}
+        <Button size="icon-sm" variant="outline" title={horizontal ? "Arrange top to bottom" : "Arrange left to right"}
+          onClick={() => setHorizontal(v => !v)}>
+          {horizontal ? <ArrowDownFromLine /> : <ArrowRightFromLine />}
+        </Button>
+        {/* Export and sharing use the complete server-side graph. */}
         <Button
           variant="outline"
           size="sm"
           asChild
-          className="bg-card/90 backdrop-blur-sm border-border/60 shadow-lg gap-1.5"
+          className="ml-auto gap-1.5"
         >
-          <a href="/api/topology/export.svg" download="leetha-topology.svg">
+          <a title="Export full network as SVG" href="/api/topology/export.svg" download="leetha-topology.svg">
             <Download className="h-3.5 w-3.5" />
-            Export SVG
+            <span className="sr-only @[920px]:not-sr-only">Export SVG</span>
           </a>
         </Button>
 
         {/* Read-only share link */}
-        <div className="relative">
+        <div ref={shareRef} className="@[550px]:relative">
           <Button
             variant="outline"
             size="sm"
+            title="Share topology" aria-expanded={shareOpen}
             onClick={() => setShareOpen(!shareOpen)}
-            className="bg-card/90 backdrop-blur-sm border-border/60 shadow-lg gap-1.5"
+            className="gap-1.5"
           >
             <Share2 className="h-3.5 w-3.5" />
-            Share
+            <span className="sr-only @[800px]:not-sr-only">Share</span>
             {shareEnabled && (
-              <span className="ml-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span className="ml-1 size-1.5 bg-success" />
             )}
           </Button>
 
           {shareOpen && (
-            <div className="absolute top-full mt-2 left-0 w-80 rounded-md border border-border/60 bg-card/95 backdrop-blur-sm shadow-xl p-3 space-y-2 z-20">
+            <div className="absolute top-full mt-2 right-2 @[550px]:right-0 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-border/60 bg-card/95 backdrop-blur-sm shadow-xl p-3 space-y-2 z-20">
               <p className="text-xs text-muted-foreground">
-                Anyone with the link can view a read-only snapshot of this map.
-                It grants no API access.
+                Anyone with the link can view the full network as a read-only SVG. Map filters and grouping do not apply.
               </p>
               {shareUrl ? (
                 <div className="flex items-center gap-1.5">
@@ -511,15 +463,16 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
         </div>
 
         {/* Filter dropdown */}
-        <div ref={filterRef} className="relative">
+        <div ref={filterRef} className="@[550px]:relative">
           <Button
             variant="outline"
             size="sm"
+            title="Filters" aria-expanded={filterOpen}
             onClick={() => setFilterOpen(!filterOpen)}
-            className="bg-card/90 backdrop-blur-sm border-border/60 shadow-lg gap-1.5"
+            className="gap-1.5"
           >
             <Filter className="h-3.5 w-3.5" />
-            Filters
+            <span className="sr-only @[460px]:not-sr-only">Filters</span>
             {activeFilterCount > 0 && (
               <span className="ml-1 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-blue-500 text-white leading-none">
                 {activeFilterCount}
@@ -529,7 +482,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
           </Button>
 
           {filterOpen && (
-            <div className="absolute top-full left-0 mt-1 w-64 rounded-lg border border-border bg-card/95 backdrop-blur-md shadow-xl py-2 max-h-[70vh] overflow-y-auto">
+            <div className="absolute top-full right-2 @[550px]:right-0 mt-1 w-64 rounded-lg border border-border bg-card/95 backdrop-blur-md shadow-xl py-2 max-h-[70vh] overflow-y-auto">
               {/* Header */}
               <div className="flex items-center justify-between px-3 pb-2 border-b border-border mb-2">
                 <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Filters</span>
@@ -553,10 +506,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
                       onChange={() => toggleType(type)}
                       className="rounded h-3.5 w-3.5"
                     />
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ background: DEVICE_TYPE_COLORS[type] ?? "#64748b" }}
-                    />
+                    <MapIcon artwork={deviceArtwork({ type })} size={18} />
                     <span className="truncate">{type.replace(/_/g, " ")}</span>
                     <span className="ml-auto text-[10px] text-muted-foreground">{count}</span>
                   </label>
@@ -586,22 +536,67 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
           )}
         </div>
 
-        {/* Fit view button */}
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => fitView({ padding: 0.2, duration: 300 })}
-          className="bg-card/90 backdrop-blur-sm border-border/60 shadow-lg"
-        >
-          <Maximize className="h-3.5 w-3.5" />
+        <Button variant="outline" size="icon-sm" title="Fit map to view"
+          onClick={() => { setFocusId(null); fitView(fitOptions); }}>
+          <Maximize />
         </Button>
-
-        {/* Stats badge */}
-        <div className="text-[11px] text-muted-foreground bg-card/80 backdrop-blur-sm rounded-md border border-border/40 px-2.5 py-1.5 shadow">
-          {nodes.length} devices &middot; {edges.length} connections
+      </div>
+      {isError && <div role="alert" className="bg-warning/10 px-4 py-2 text-sm text-warning">Refresh failed. Showing the last available map.</div>}
+      {focused && "device" in focused && (
+        <div className="flex items-center gap-3 border-b bg-primary/10 px-4 py-2 text-sm">
+          <span className="truncate font-medium">{deviceName(focused.device)} · {focused.device.ip || focused.id}</span>
+          <Button size="sm" variant="outline" className="ml-auto" onClick={() => openItem(focused)}>Details</Button>
+          <Button size="icon-sm" variant="ghost" title="Clear focus" onClick={() => setFocusId(null)}><X /></Button>
         </div>
+      )}
+      <div ref={containerRef} className="relative min-h-0 flex-1">
+        {!hasDevices ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            <MapIcon artwork="network" size={32} />
+            {activeFilterCount ? <>No devices match the filters<Button variant="outline" onClick={clearFilters}>Clear filters</Button></> : "No devices to display yet"}
+          </div>
+        ) : pending ? (
+          <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">Arranging devices…</div>
+        ) : (
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onNodeClick={(event, node) => {
+              if (!(event.target as Element).closest("button")) openItem(node.data.item);
+            }}
+            onNodeMouseEnter={(_, node) => setHoverId(node.id)}
+            onNodeMouseLeave={() => setHoverId(null)}
+            onPaneClick={() => setFocusId(null)}
+            deleteKeyCode={null}
+            edgeTypes={edgeTypes}
+            onConnect={onConnect}
+            onEdgeContextMenu={onEdgeContextMenu}
+            nodeTypes={nodeTypes}
+            minZoom={0.005}
+            maxZoom={3}
+            colorMode={theme}
+            proOptions={{ hideAttribution: true }}
+            connectionLineType={ConnectionLineType.SmoothStep}
+            connectionLineStyle={{ stroke: "hsl(var(--foreground))", strokeWidth: 2 }}
+          >
+            <Controls position="bottom-left" fitViewOptions={fitOptions} />
+            {nodes.length > 12 && <MapOverview nodes={nodes} />}
+            <MapGrid />
+          </ReactFlow>
+
+        )}
       </div>
 
+      <footer className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-3 py-3 text-xs text-muted-foreground @[680px]:gap-x-5 @[680px]:px-4">
+        <span><strong className="text-foreground">{map.devices.length}</strong> devices</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 bg-success" />{online} online</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 bg-destructive" />{offline} offline</span>
+        <span className="hidden @[420px]:inline">{map.links.length} links</span>
+        <MapKey links={map.links} />
+      </footer>
+
+      {group && "members" in group && <GroupDialog group={group} close={() => setGroupId(null)} locate={locate} />}
       {/* Device drawer */}
       <DeviceDrawer
         mac={drawerMac}

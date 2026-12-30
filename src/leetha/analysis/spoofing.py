@@ -381,6 +381,7 @@ class AddressVerifier:
         snapshot_writer=None,
         *,
         oui_record: dict | None = None,
+        stored_device_type=...,
     ) -> list[Alert]:
         """Evaluate a device record change for signs of MAC cloning."""
         findings: list[Alert] = []
@@ -416,7 +417,9 @@ class AddressVerifier:
 
         # Also check the DB record — current packet's device_type may be
         # temporarily wrong (e.g. router handling Windows traffic gets TTL 128)
-        if not is_infra:
+        if stored_device_type is not ...:
+            is_infra = is_infra or stored_device_type in _INFRA_TYPES
+        elif not is_infra:
             try:
                 stored = await self._db.get_device(device.mac)
                 if stored and stored.device_type in _INFRA_TYPES:

@@ -48,6 +48,10 @@ def rewrite_links(text: str) -> str:
         if target.startswith(("http://", "https://", "#", "mailto:")):
             return match.group(0)
 
+        # Wiki images live beside the source wiki, under docs/images.
+        if target.startswith("../images/"):
+            return f"[{label}](https://raw.githubusercontent.com/{REPO}/main/docs/{target[3:]})"
+
         # Relative link into the source tree -> absolute blob URL.
         if target.startswith("../"):
             cleaned = target.lstrip("./")

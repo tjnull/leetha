@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 
 
@@ -23,6 +24,12 @@ class SnapshotRepository:
                 oui_vendor TEXT
             )
         """)
+        columns = {row[1] for row in await (
+            await self._conn.execute("PRAGMA table_info(fingerprint_snapshots)")
+        ).fetchall()}
+        for column in ("model", "os_version", "sources", "interface"):
+            if column not in columns:
+                await self._conn.execute(f"ALTER TABLE fingerprint_snapshots ADD COLUMN {column} TEXT")
         await self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_snapshots_hw ON fingerprint_snapshots(hw_addr)")
         await self._conn.execute(
@@ -32,27 +39,39 @@ class SnapshotRepository:
 
     async def add(self, hw_addr: str, *, os_family: str | None = None,
                   manufacturer: str | None = None, device_type: str | None = None,
-                  hostname: str | None = None, oui_vendor: str | None = None) -> None:
-        now = datetime.now(timezone.utc)
+                  hostname: str | None = None, oui_vendor: str | None = None,
+                  model=None, os_version=None, sources=(), interface=None, observed_at=None, prior=None) -> None:
+        values = (os_family, manufacturer, device_type, hostname, oui_vendor, model, os_version)
         async with self._mu:
-            await self._add_locked(hw_addr, now, os_family, manufacturer,
-                                   device_type, hostname, oui_vendor)
-
-    async def _add_locked(self, hw_addr, now, os_family, manufacturer,
-                          device_type, hostname, oui_vendor):
-        await self._conn.execute("""
-            INSERT INTO fingerprint_snapshots
-                (hw_addr, timestamp, os_family, manufacturer, device_type, hostname, oui_vendor)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (hw_addr, now.isoformat(), os_family, manufacturer,
-              device_type, hostname, oui_vendor))
-        await self._conn.commit()
+            # Evaluate every packet but persist only transitions, including A -> B -> A.
+            if prior is None:
+                prior = await self.get_latest(hw_addr)
+            if prior:
+                fields = ("os_family", "manufacturer", "device_type", "hostname",
+                          "oui_vendor", "model", "os_version")
+                if values == tuple(prior[0][field] for field in fields):
+                    return
+            stamp = (observed_at or datetime.now(timezone.utc)).isoformat()
+            await self._conn.execute("""
+                INSERT INTO fingerprint_snapshots
+                    (hw_addr, timestamp, os_family, manufacturer, device_type, hostname,
+                     oui_vendor, model, os_version, sources, interface)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (hw_addr, stamp, *values, json.dumps(sorted(set(sources))), interface))
+            if prior:
+                await self._conn.execute("""
+                    DELETE FROM fingerprint_snapshots WHERE id IN (
+                        SELECT id FROM fingerprint_snapshots WHERE hw_addr=?
+                        ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET 50
+                    )
+                """, (hw_addr,))
+            await self._conn.commit()
 
     async def get_latest(self, hw_addr: str, limit: int = 1) -> list[dict]:
         cursor = await self._conn.execute("""
             SELECT * FROM fingerprint_snapshots
             WHERE hw_addr = ?
-            ORDER BY timestamp DESC
+            ORDER BY timestamp DESC, id DESC
             LIMIT ?
         """, (hw_addr, limit))
         rows = await cursor.fetchall()

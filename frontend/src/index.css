@@ -4,7 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * LEETHA OLED theme — ported from main.css design tokens.
+ * Leetha theme tokens.
  * shadcn/ui CSS variable convention (HSL values without hsl()).
  */
 @theme inline {
@@ -26,75 +26,71 @@
   --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-success: hsl(var(--success));
   --color-warning: hsl(var(--warning));
+  --color-violet: hsl(var(--violet));
   --color-info: hsl(var(--info));
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
   --color-sidebar: hsl(var(--sidebar));
   --color-sidebar-foreground: hsl(var(--sidebar-foreground));
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-*: initial;
+  --shadow-*: initial;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, Menlo, Consolas, monospace;
 }
 
-/* ── Dark mode (default — OLED black) ──────────────────────────── */
 :root {
+  color-scheme: dark;
   --background: 0 0% 0%;
-  --foreground: 240 5% 90%;
-  --card: 240 6% 6%;
-  --card-foreground: 240 5% 90%;
-  --popover: 240 6% 6%;
-  --popover-foreground: 240 5% 90%;
-  --primary: 217 91% 60%;
-  --primary-foreground: 0 0% 100%;
-  --secondary: 240 4% 12%;
-  --secondary-foreground: 240 5% 90%;
-  --muted: 240 4% 16%;
-  --muted-foreground: 240 5% 55%;
-  --accent: 240 4% 16%;
-  --accent-foreground: 240 5% 90%;
-  --destructive: 0 84% 60%;
+  --foreground: 240 5% 95%;
+  --icon-face: 215 19% 16%;
+  --card: 240 6% 5%;
+  --card-foreground: var(--foreground);
+  --popover: 240 5% 8%;
+  --popover-foreground: var(--foreground);
+  --primary: 172 75% 52%;
+  --primary-foreground: 220 36% 8%;
+  --secondary: 240 4% 13%;
+  --secondary-foreground: var(--foreground);
+  --muted: 240 4% 15%;
+  --muted-foreground: 240 5% 68%;
+  --accent: 240 4% 13%;
+  --accent-foreground: var(--foreground);
+  --destructive: 351 96% 70%;
   --destructive-foreground: 0 0% 100%;
-  --success: 160 84% 39%;
-  --warning: 38 92% 50%;
-  --info: 239 84% 67%;
-  --border: 240 4% 16%;
-  --input: 240 4% 16%;
-  --ring: 217 91% 60%;
-  --radius: 0.5rem;
-  --sidebar: 240 6% 4%;
-  --sidebar-foreground: 240 5% 90%;
+  --success: 155 69% 56%;
+  --warning: 38 98% 65%;
+  --info: 212 100% 70%;
+  --violet: 258 100% 76%;
+  --border: 240 4% 18%;
+  --input: 240 4% 24%;
+  --ring: var(--primary);
+  --sidebar: 0 0% 0%;
+  --sidebar-foreground: 240 5% 77%;
 }
 
-/* ── Light mode ────────────────────────────────────────────────── */
 .light {
-  --background: 0 0% 100%;
-  --foreground: 240 10% 4%;
-  --card: 0 0% 98%;
-  --card-foreground: 240 10% 4%;
+  color-scheme: light;
+  --background: 218 32% 96%;
+  --foreground: 222 36% 13%;
+  --icon-face: 212 30% 92%;
+  --card: 0 0% 100%;
   --popover: 0 0% 100%;
-  --popover-foreground: 240 10% 4%;
-  --primary: 217 91% 50%;
+  --primary: 174 94% 25%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 240 5% 92%;
-  --secondary-foreground: 240 6% 10%;
-  --muted: 240 5% 96%;
-  --muted-foreground: 240 4% 46%;
-  --accent: 240 5% 96%;
-  --accent-foreground: 240 6% 10%;
-  --destructive: 0 84% 50%;
-  --destructive-foreground: 0 0% 100%;
-  --success: 160 84% 30%;
-  --warning: 38 92% 45%;
-  --info: 239 84% 55%;
-  --border: 240 6% 90%;
-  --input: 240 6% 90%;
-  --ring: 217 91% 50%;
-  --sidebar: 240 5% 96%;
-  --sidebar-foreground: 240 10% 4%;
+  --secondary: 217 30% 92%;
+  --muted: 217 30% 92%;
+  --muted-foreground: 218 17% 40%;
+  --accent: 217 30% 93%;
+  --destructive: 350 78% 45%;
+  --success: 160 84% 26%;
+  --warning: 32 94% 33%;
+  --info: 215 82% 45%;
+  --violet: 259 73% 55%;
+  --border: 216 25% 87%;
+  --input: 216 20% 80%;
+  --sidebar: 0 0% 100%;
+  --sidebar-foreground: 220 20% 32%;
 }
 
 /* ── Sidebar icon hover animations ─────────────────────────────── */
@@ -130,8 +126,25 @@
 }
 
 /* ── Base reset ────────────────────────────────────────────────── */
-* {
-  @apply border-border;
+@layer base {
+  * {
+    @apply border-border;
+  }
+}
+
+/* Flat surfaces throughout, including full-radius utilities, portals and map controls.
+   Keep focus rings independent of decorative shadows. */
+*, *::before, *::after {
+  border-radius: 0 !important;
+  --tw-shadow: 0 0 #0000 !important;
+}
+
+.react-flow {
+  --xy-background-color: hsl(var(--background));
+}
+
+.leetha-toast, .react-flow__controls {
+  box-shadow: none !important;
 }
 
 body {
@@ -150,7 +163,6 @@ body {
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
   margin-right: 6px;
 }
 
@@ -158,29 +170,32 @@ body {
 .wiki-content {
   color: hsl(var(--foreground));
   font-size: 0.9375rem;
-  line-height: 1.8;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
-.wiki-content h1 { font-size: 1.75rem; font-weight: 700; margin: 2rem 0 1rem; }
+.wiki-content :is(h1, h2, h3, h4) { line-height: 1.35; letter-spacing: -0.02em; }
+.wiki-content ul { list-style: square; }
+.wiki-content ol { list-style: decimal; }
+.wiki-content li::marker { color: hsl(var(--primary)); }
+.wiki-content h1 { font-size: 1.75rem; font-weight: 700; margin: 0 0 1rem; }
 .wiki-content h2 { font-size: 1.375rem; font-weight: 600; margin: 1.75rem 0 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid hsl(var(--border)); }
 .wiki-content h3 { font-size: 1.125rem; font-weight: 600; margin: 1.5rem 0 0.5rem; }
 .wiki-content h4 { font-size: 1rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
 .wiki-content p { margin: 0.75rem 0; }
 .wiki-content ul, .wiki-content ol { margin: 0.75rem 0; padding-left: 1.5rem; }
 .wiki-content li { margin: 0.25rem 0; }
-.wiki-content a { color: hsl(var(--primary)); text-decoration: none; }
+.wiki-content a { color: hsl(var(--primary)); text-underline-offset: 3px; font-weight: 500; }
 .wiki-content a:hover { text-decoration: underline; }
 .wiki-content code {
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   background: hsl(var(--secondary));
   border: 1px solid hsl(var(--border));
-  border-radius: 4px;
   padding: 0.125rem 0.375rem;
 }
 .wiki-content pre {
   background: hsl(var(--secondary));
   border: 1px solid hsl(var(--border));
-  border-radius: 8px;
   padding: 1rem;
   overflow-x: auto;
   margin: 1rem 0;
@@ -192,13 +207,20 @@ body {
   font-size: 0.8125rem;
   color: hsl(var(--foreground));
 }
+.wiki-table {
+  overflow-x: auto;
+  margin: 1rem 0;
+  border: 1px solid hsl(var(--border));
+}
 .wiki-content table {
   width: 100%;
+  overflow-wrap: normal;
   border-collapse: collapse;
-  margin: 1rem 0;
   font-size: 0.875rem;
 }
 .wiki-content th {
+  min-width: 8rem;
+  background: hsl(var(--secondary));
   text-align: left;
   padding: 0.625rem 0.75rem;
   border-bottom: 2px solid hsl(var(--border));
@@ -207,6 +229,8 @@ body {
   font-size: 0.8125rem;
 }
 .wiki-content td {
+  vertical-align: top;
+  min-width: 8rem;
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid hsl(var(--border));
 }
@@ -216,19 +240,23 @@ body {
   padding: 0.5rem 1rem;
   color: hsl(var(--muted-foreground));
   background: hsl(var(--secondary) / 0.3);
-  border-radius: 0 6px 6px 0;
 }
-.wiki-content img { max-width: 100%; border-radius: 8px; margin: 1rem 0; }
+.wiki-content img {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: contain;
+  border: 1px solid hsl(var(--border));
+  background: #000;
+  margin: 1rem 0;
+  cursor: zoom-in;
+}
 .wiki-content hr { border: none; border-top: 1px solid hsl(var(--border)); margin: 2rem 0; }
 
 /* ── Toast notifications (Sonner) ─────────────────────────────── */
 .leetha-toast {
-  --toast-bg: hsl(240 6% 6%);
+  --toast-bg: hsl(var(--popover));
   background: var(--toast-bg) !important;
   border: 1px solid hsl(var(--border)) !important;
-  border-radius: 0.5rem !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.03) !important;
-  backdrop-filter: blur(12px);
   font-family: var(--font-sans) !important;
   padding: 14px 16px !important;
 }
@@ -298,11 +326,46 @@ body {
   width: 48px;
   height: 4px;
   background: hsl(var(--muted));
-  border-radius: 2px;
   overflow: hidden;
 }
 .conf-bar .bar-fill {
   height: 100%;
-  border-radius: 2px;
   transition: width 0.3s;
+}
+
+button:enabled, [role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+:where(button, a):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.light .leetha-toast {
+  --toast-bg: hsl(var(--popover));
+}
+.light .leetha-toast .leetha-toast-title {
+  color: hsl(var(--foreground)) !important;
+}
+
+/* Only the topology uses the original ImageGen sheet. */
+.map-art { filter: url("#map-cutout"); }
+.light .map-art { filter: url("#map-cutout") drop-shadow(0 1px 1.5px #172538b3); }
+.map-glyph.is-offline .map-art { opacity: .6; }
+.map-glyph.is-focused, .map-device:focus-within .map-glyph {
+  filter: drop-shadow(0 0 6px hsl(var(--primary) / .65));
+}
+.map-signal { stroke-dashoffset: -50; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.no-animations) .map-signal {
+    animation-name: map-activity;
+    animation-iteration-count: infinite;
+    animation-timing-function: ease-in-out;
+    animation-direction: alternate;
+  }
+}
+@keyframes map-activity {
+  from { stroke-dashoffset: -5; }
+  to { stroke-dashoffset: -95; }
 }

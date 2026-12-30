@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "leetha"
-version = "1.5.2"
+version = "1.5.3"
 description = "Network host identification and threat surface analysis engine"
 readme = "README.md"
 license = {text = "GPL-3.0-or-later"}
@@ -18,6 +18,7 @@ dependencies = [
     "rich>=13.0",
     "aiohttp>=3.9",
     "aiosqlite>=0.19",
+    "psycopg[binary]>=3.2,<4",
     "python-multipart>=0.0.6",
     "psutil>=5.9",
     "markdown>=3.4",
@@ -30,6 +31,10 @@ dependencies = [
     "aiomqtt>=2.0",
     "pyreadline3>=3.4; sys_platform == 'win32'",
 ]
+
+[project.optional-dependencies]
+# Keep older install commands valid. The driver now ships with Leetha.
+postgres = []
 
 [project.scripts]
 leetha = "leetha.cli:main"
@@ -57,6 +62,7 @@ path = "hatch_build.py"
 [tool.pytest.ini_options]
 testpaths = ["spec"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "network: tests that require live network access (deselected by default)",
 ]
@@ -77,4 +83,4 @@ ignore = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "ruff>=0.4", "httpx>=0.27"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.24", "ruff>=0.4", "httpx>=0.27"]

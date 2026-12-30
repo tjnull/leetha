@@ -3,9 +3,22 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime, timezone
 from leetha.evidence.models import Evidence, Verdict
+
+
+# Serialize directly while the evidence belongs to the current packet. No
+# need to recursively copy every raw payload and datetime before json.dumps.
+_EVIDENCE_FIELDS = tuple(f.name for f in fields(Evidence) if f.name != "observed_at")
+
+
+def _encode_chain(chain: list[Evidence]) -> str:
+    return json.dumps([
+        {**{key: getattr(item, key) for key in _EVIDENCE_FIELDS},
+         "observed_at": item.observed_at.isoformat()}
+        for item in chain
+    ])
 
 
 class VerdictRepository:
@@ -30,9 +43,9 @@ class VerdictRepository:
         """)
         await self._conn.commit()
 
-    async def upsert(self, verdict: Verdict) -> None:
+    async def upsert(self, verdict: Verdict, *, clear_stale_hostname=False) -> None:
+        chain_json = _encode_chain(verdict.evidence_chain)
         async with self._mu:
-            chain_json = json.dumps([e.to_dict() for e in verdict.evidence_chain])
             await self._conn.execute("""
                 INSERT INTO verdicts (hw_addr, category, vendor, platform,
                                       platform_version, model, hostname,
@@ -44,14 +57,15 @@ class VerdictRepository:
                     platform = excluded.platform,
                     platform_version = excluded.platform_version,
                     model = excluded.model,
-                    hostname = COALESCE(excluded.hostname, verdicts.hostname),
+                    hostname = CASE WHEN ? THEN excluded.hostname
+                        ELSE COALESCE(excluded.hostname, verdicts.hostname) END,
                     certainty = excluded.certainty,
                     evidence_chain = excluded.evidence_chain,
                     computed_at = excluded.computed_at
             """, (verdict.hw_addr, verdict.category, verdict.vendor,
                   verdict.platform, verdict.platform_version, verdict.model,
                   verdict.hostname, verdict.certainty, chain_json,
-                  verdict.computed_at.isoformat()))
+                  verdict.computed_at.isoformat(), clear_stale_hostname))
             await self._conn.commit()
 
     async def repair_oui_placeholders(self) -> None:
@@ -106,7 +120,7 @@ class VerdictRepository:
                                certainty = ?, evidence_chain = ? WHERE hw_addr = ?""",
                             (verdict.vendor, verdict.category, verdict.model, verdict.platform,
                              verdict.platform_version, verdict.hostname, verdict.certainty,
-                             json.dumps([item.to_dict() for item in verdict.evidence_chain]), old.hw_addr),
+                             _encode_chain(verdict.evidence_chain), old.hw_addr),
                         )
                 await self._conn.execute(
                     """UPDATE identities SET manufacturer =
@@ -182,6 +196,15 @@ class VerdictRepository:
             "  ) AS INTEGER)"
             " ELSE 4294967295 END"
         )
+        if getattr(self._conn, "postgres", False):
+            # Avoid casting invalid input and signed 32-bit overflow on high octets.
+            _IP_SORT_EXPR = (
+                "CASE WHEN h.ip_addr ~ '^[0-9]{1,3}([.][0-9]{1,3}){3}$' THEN "
+                "split_part(h.ip_addr,'.',1)::bigint * 16777216 + "
+                "split_part(h.ip_addr,'.',2)::bigint * 65536 + "
+                "split_part(h.ip_addr,'.',3)::bigint * 256 + "
+                "split_part(h.ip_addr,'.',4)::bigint ELSE 4294967295 END"
+            )
         select = f"""
             SELECT h.hw_addr, v.category, v.vendor, v.platform,
                    v.platform_version, v.model,

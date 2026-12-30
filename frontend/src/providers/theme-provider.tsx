@@ -16,7 +16,7 @@ export interface AppearanceSettings {
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: "dark",
-  accentColor: "217 91% 60%",   // blue
+  accentColor: "172 75% 52%",
   fontSize: 15,
   fontFamily: "system",
   sidebarWidth: "default",
@@ -26,6 +26,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
 };
 
 const ACCENT_PRESETS: Array<{ name: string; value: string; preview: string }> = [
+  { name: "Teal", value: DEFAULT_APPEARANCE.accentColor, preview: "#29e0c8" },
   { name: "Blue", value: "217 91% 60%", preview: "#3b82f6" },
   { name: "Cyan", value: "189 94% 43%", preview: "#06b6d4" },
   { name: "Green", value: "142 76% 36%", preview: "#16a34a" },
@@ -75,8 +76,14 @@ function applyAppearance(a: AppearanceSettings) {
   root.classList.add(a.theme);
 
   // Accent color
-  root.style.setProperty("--primary", a.accentColor);
-  root.style.setProperty("--ring", a.accentColor);
+  // Let the default accent adapt to the theme. Keep saved user colors intact.
+  if (a.accentColor === DEFAULT_APPEARANCE.accentColor) {
+    root.style.removeProperty("--primary");
+    root.style.removeProperty("--primary-foreground");
+  } else {
+    root.style.setProperty("--primary", a.accentColor);
+    root.style.setProperty("--primary-foreground", "0 0% 100%");
+  }
 
   // Font size
   root.style.fontSize = `${a.fontSize}px`;

@@ -20,6 +20,18 @@ jobs:
           python-version: "3.13"
       - run: pip install ruff
       - run: ruff check src/
+      - name: Validate Actions workflows and packaging scripts
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
+          shellcheck docker-entrypoint.sh scripts/build_linux_package.sh scripts/test_docker_postgres.sh
+
+  test-sensor:
+    runs-on: ubuntu-latest
+    name: Rust sensor tests
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - run: cargo test --locked --manifest-path sensor/Cargo.toml
 
   test-linux:
     runs-on: ubuntu-latest
@@ -29,8 +41,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Create frontend dist placeholder
-        run: python -c "import pathlib; d=pathlib.Path('src/leetha/ui/web/dist'); d.mkdir(parents=True,exist_ok=True); f=d/'index.html'; f.exists() or f.write_text('<html></html>')"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -40,6 +50,48 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m pytest spec/ -m "not network" -v --tb=short
+
+  test-compose:
+    runs-on: ubuntu-latest
+    name: Docker PostgreSQL upgrade and restart
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/test_docker_postgres.sh
+
+  test-postgres:
+    runs-on: ubuntu-latest
+    name: PostgreSQL migration and capture
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: leetha-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e . pytest pytest-asyncio httpx
+      - name: Verify rollback, cutover, primary writes and archive replay
+        env:
+          LEETHA_TEST_PG: postgresql://postgres:leetha-ci@localhost:5432/postgres
+        run: python -m pytest -q spec/store/test_postgres_primary.py spec/store/test_capture_archive.py
+
+      - name: Run repository contracts against PostgreSQL
+        env:
+          LEETHA_TEST_PG: postgresql://postgres:leetha-ci@localhost:5432/postgres
+        run: >-
+          python -m pytest -q -p spec.pg_repositories
+          spec/store/test_repositories.py spec/store/test_retention.py
+          spec/store/test_authorization_ops.py spec/store/test_device_filters.py
+          spec/store/test_findings_extended.py spec/store/test_list_devices*.py
+          spec/store/test_overrides.py spec/store/test_sensor_state.py
+          spec/store/test_discovery_stamping.py spec/store/test_baseline_reset.py spec/presence/
 
   test-macos:
     runs-on: macos-latest
@@ -49,8 +101,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Create frontend dist placeholder
-        run: python -c "import pathlib; d=pathlib.Path('src/leetha/ui/web/dist'); d.mkdir(parents=True,exist_ok=True); f=d/'index.html'; f.exists() or f.write_text('<html></html>')"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -60,6 +110,17 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m pytest spec/ -m "not network" -v --tb=short
+      - name: Build and smoke-test macOS executable
+        run: |
+          python -m pip install pyinstaller
+          python -m pip install --force-reinstall --no-deps .
+          pyinstaller --onefile --name leetha --collect-data leetha --collect-all psycopg_binary src/leetha/cli.py
+          dist/leetha check-bundle
+      - uses: actions/upload-artifact@v6
+        with:
+          if-no-files-found: error
+          name: leetha-macos
+          path: dist/leetha
 
   test-windows:
     runs-on: windows-latest
@@ -69,8 +130,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Create frontend dist placeholder
-        run: python -c "import pathlib; d=pathlib.Path('src/leetha/ui/web/dist'); d.mkdir(parents=True,exist_ok=True); f=d/'index.html'; f.exists() or f.write_text('<html></html>')"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -85,8 +144,13 @@ jobs:
         run: |
           python -m pip install pyinstaller
           python -m pip install --force-reinstall --no-deps .
-          pyinstaller --onefile --name leetha --collect-data leetha src/leetha/cli.py
+          pyinstaller --onefile --name leetha --collect-data leetha --collect-all psycopg_binary src/leetha/cli.py
           .\dist\leetha.exe check-bundle
+      - uses: actions/upload-artifact@v6
+        with:
+          if-no-files-found: error
+          name: leetha-windows
+          path: dist/leetha.exe
 
   build-frontend:
     runs-on: ubuntu-latest
@@ -100,8 +164,36 @@ jobs:
       - run: cd frontend && bun run build
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: frontend-dist
           path: src/leetha/ui/web/dist/
+
+  build-wheel:
+    needs: [test-linux, build-frontend]
+    runs-on: ubuntu-latest
+    name: Build Leetha Wheel
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v7
+        with:
+          name: frontend-dist
+          path: src/leetha/ui/web/dist/
+      - name: Build and verify the installed wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel
+          python -m pip install dist/*.whl
+          leetha check-bundle
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          leetha --version | grep -Fx "leetha $version"
+      - uses: actions/upload-artifact@v6
+        with:
+          if-no-files-found: error
+          name: leetha-wheel
+          path: dist/*.whl
 
   build-deb:
     needs: [test-linux, build-frontend]
@@ -116,32 +208,17 @@ jobs:
         with:
           name: frontend-dist
           path: src/leetha/ui/web/dist/
-      - name: Read project version
-        id: ver
+      - name: Install packaging tools
         run: |
-          python -c "import tomllib,pathlib;print('version='+tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])" >> "$GITHUB_OUTPUT"
-      - name: Install fpm
-        run: |
-          sudo apt-get update && sudo apt-get install -y ruby ruby-dev
-          sudo gem install fpm
-      - name: Build deb package
-        run: |
-          python -m venv /tmp/leetha-venv
-          /tmp/leetha-venv/bin/pip install .
-          fpm -s dir -t deb \
-            --name leetha \
-            --version ${{ steps.ver.outputs.version }} \
-            --architecture amd64 \
-            --depends python3 \
-            --depends libpcap0.8 \
-            --description "Passive network fingerprinting and analysis engine" \
-            --url "https://github.com/tjnull/leetha" \
-            --license "GPL-3.0" \
-            --after-install /dev/null \
-            /tmp/leetha-venv/lib/=/usr/lib/leetha/ \
-            /tmp/leetha-venv/bin/leetha=/usr/bin/leetha
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev
+          sudo gem install fpm -v 1.18.0 --no-document
+          python -m pip install . pyinstaller
+      - name: Build, extract and check the deb package
+        run: bash scripts/build_linux_package.sh deb
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: leetha-deb
           path: "*.deb"
 
@@ -158,30 +235,16 @@ jobs:
         with:
           name: frontend-dist
           path: src/leetha/ui/web/dist/
-      - name: Read project version
-        id: ver
+      - name: Install packaging tools
         run: |
-          python -c "import tomllib,pathlib;print('version='+tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])" >> "$GITHUB_OUTPUT"
-      - name: Install fpm
-        run: |
-          sudo apt-get update && sudo apt-get install -y ruby ruby-dev rpm
-          sudo gem install fpm
-      - name: Build rpm package
-        run: |
-          python -m venv /tmp/leetha-venv
-          /tmp/leetha-venv/bin/pip install .
-          fpm -s dir -t rpm \
-            --name leetha \
-            --version ${{ steps.ver.outputs.version }} \
-            --architecture x86_64 \
-            --depends python3 \
-            --depends libpcap \
-            --description "Passive network fingerprinting and analysis engine" \
-            --url "https://github.com/tjnull/leetha" \
-            --license "GPL-3.0" \
-            /tmp/leetha-venv/lib/=/usr/lib/leetha/ \
-            /tmp/leetha-venv/bin/leetha=/usr/bin/leetha
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev rpm cpio
+          sudo gem install fpm -v 1.18.0 --no-document
+          python -m pip install . pyinstaller
+      - name: Build, extract and check the rpm package
+        run: bash scripts/build_linux_package.sh rpm
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: leetha-rpm
           path: "*.rpm"

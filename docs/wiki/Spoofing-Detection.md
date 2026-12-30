@@ -111,7 +111,7 @@ To prevent notification fatigue, the `AddressVerifier` suppresses duplicate find
 
 ## Persistent State
 
-All spoofing-related state is stored in the `Store` (async SQLite):
+All spoofing-related state is stored in the `Store` (PostgreSQL or SQLite):
 
 - **arp_history** -- every ARP observation including per-MAC packet counts and timestamps
 - **trusted_bindings** -- all pinned MAC/IP pairs with origin label and creation timestamp

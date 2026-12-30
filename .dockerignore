@@ -5,6 +5,12 @@ __pycache__/
 
 # Version control
 .git/
+.worktrees/
+.agents/
+.codex/
+.aws/
+.claude/
+sensor/target/
 .github/
 .gitlab/
 
@@ -13,11 +19,16 @@ spec/
 tests/
 docs/
 !docs/wiki/
+!docs/images/
 scripts/
 .pytest_cache/
 .ruff_cache/
 .venv/
 .env
+.env.*
+**/postgres.dsn
+**/secrets.key
+**/*.dump
 
 # Build artifacts
 *.egg-info/

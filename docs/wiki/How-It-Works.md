@@ -153,7 +153,7 @@ For each attribute (manufacturer, device_type, os_family), the engine runs a wei
 
 ## Store
 
-The `Store` is a facade over async SQLite that provides typed repositories:
+The `Store` is a facade over PostgreSQL or SQLite that provides typed repositories:
 
 - **HostRepository** -- CRUD for discovered devices and their current Verdict
 - **FindingRepository** -- Security findings produced by FindingRules

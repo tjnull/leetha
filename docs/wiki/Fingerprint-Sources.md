@@ -1,6 +1,6 @@
 # Fingerprint Sources
 
-Leetha syncs community reference feeds into its cache directory (`~/.leetha/cache/`) and loads them for device matching.
+Leetha syncs registry, project and community reference feeds into its cache directory (`~/.leetha/cache/`) and loads them for device matching.
 
 ---
 
@@ -12,9 +12,11 @@ leetha sync --list               # print configured source names and description
 leetha sync --source ieee_oui   # update a single source
 ```
 
-The React dashboard exposes the same functionality at `/sync` with real-time download progress bars. During capture, Leetha checks for an updated OUI cache every few seconds and re-evaluates each MAC when it next appears.
+The React dashboard exposes the same functionality at `/feeds` with real-time download progress bars. During capture, Leetha checks for an updated OUI cache every few seconds and re-evaluates each MAC when it next appears.
 
-Sources shows the last successful sync, the entry count, and the upstream ETag when the server provides one. Older caches show their file date until they are refreshed.
+Sources shows the last successful sync, the entry count, and the upstream ETag when the server provides one. Older caches show their file date until they are refreshed. **Refresh due** uses the interval in the catalog. A file modification date alone leaves the sync date unknown.
+
+The [IANA registry](https://www.iana.org/assignments/enterprise-numbers/) identifies enterprise number assignments. [OUI Master Database](https://github.com/Ringmast4r/OUI-Master-Database) combines IEEE registrations with other datasets. [Huginn-Muninn](https://github.com/Ringmast4r/Huginn-Muninn) supplies community profiles, including AppleDB and Satori exports. The [p0f repository](https://github.com/p0f/p0f) is an unofficial mirror. Compare identifiers with observed behavior and known inventory before accepting a specific model or operating system.
 
 ---
 
@@ -82,7 +84,7 @@ Trisul ships no explicit OS field, so leetha infers one from each description --
 ```
   Upstream Format              Leetha Cache
   ---------------              -------------------
-  IEEE OUI CSV          -->    ieee_oui.json
+  Merged OUI CSV        -->    ieee_oui.json
   p0f.fp plaintext      -->    p0f.json
   Huginn devices JSON   -->    huginn_devices.json
   Huginn combinations   -->    huginn_combinations.json
@@ -124,19 +126,16 @@ The `PatternLoader` validates each JSON file on load and pre-compiles all regex 
 
 ## Built-In Pattern Validation
 
-The 1,900+ curated vendor patterns in `patterns/data/` have been verified against the IEEE OUI registry:
+A MAC prefix can identify an address block holder. Supplier relationships, corporate acquisitions and private addresses can make that name different from the product brand. Device types and model hints require corroboration.
 
-- Every prefix is confirmed to match the IEEE registrant
-- Corporate acquisitions are mapped (Nest -> Google, Ring -> Amazon, Beats -> Apple)
-- Enriched fields (device type, category, model hints) supplement what the IEEE data alone cannot provide
-- The OUI Master Database contains roughly 59,000 unique assignment blocks; its canonical registrant takes precedence over built-in vendor names
+The integrity check compares inventory entries with the local OUI cache and identifies stale devices. For an independent assignment check, consult the [IEEE Registration Authority](https://standards.ieee.org/products-programs/regauth/).
 
 Run integrity checks at any time:
 
 ```bash
 leetha validate                   # all checks
-leetha validate --check oui       # OUI accuracy
-leetha validate --check stale     # outdated sources
+leetha validate --check oui       # cached OUI coverage
+leetha validate --check stale     # stale devices
 leetha validate --verbose         # per-host detail
 ```
 

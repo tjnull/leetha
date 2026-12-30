@@ -37,17 +37,16 @@ async def run_import(args) -> None:
     db = Database(db_path)
     await db.initialize()
 
+    from leetha.store.connection import apply_page_limit
+    await apply_page_limit(db.db, config.database_limit_mb)
     store = Store(db_path)
-    await store.initialize()
+    await store.initialize(config=config)
 
     # Trigger processor auto-discovery so Pipeline sees all protocols
     import leetha.processors  # noqa: F401
 
     from leetha.core.pipeline import Pipeline
-    pipeline = Pipeline(store=store)
-
-    # Create a packet queue for processing
-    packet_queue: asyncio.Queue = asyncio.Queue()
+    pipeline = Pipeline(store=store, evidence_ttl_hours=config.evidence_ttl_hours)
 
     try:
         for filepath in files:
@@ -66,26 +65,19 @@ async def run_import(args) -> None:
                 def on_progress(p: ImportProgress):
                     progress_bar.update(task_id, total=p.total_packets, completed=p.processed)
 
-                result = await process_pcap(
-                    filepath,
-                    packet_queue,
-                    on_progress=on_progress,
-                )
+                processed = 0
+                failed = 0
 
-            # Drain the queue through the pipeline so every device
-            # gets a host record, sighting, and verdict.
-            processed = 0
-            failed = 0
-            while not packet_queue.empty():
-                pkt = packet_queue.get_nowait()
-                try:
-                    await pipeline.process(pkt)
-                    processed += 1
-                except Exception:
-                    failed += 1
-                    logger.warning(
-                        "Pipeline failed for %s packet", pkt.protocol, exc_info=True
-                    )
+                async def consume(pkt):
+                    nonlocal processed, failed
+                    try:
+                        await pipeline.process(pkt)
+                        processed += 1
+                    except Exception:
+                        failed += 1
+                        logger.exception("Pipeline failed for %s", pkt.protocol)
+
+                result = await process_pcap(filepath, consume, on_progress=on_progress)
 
             # Summary
             table = Table(title=f"Import Complete: {filepath.name}")

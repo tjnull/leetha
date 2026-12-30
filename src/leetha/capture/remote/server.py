@@ -38,6 +38,20 @@ class SensorSession:
     # WebSocket reference for sending control messages (set by listener)
     websocket: object | None = field(default=None, repr=False)
 
+    def ingest(self, engine, frame):
+        from scapy.layers.l2 import Ether
+        packet = Ether(frame.packet)
+        if frame.timestamp_ns > 0:
+            packet.time = frame.timestamp_ns / 1_000_000_000
+        label = f"remote:{self.name}"
+        # Zero is the original protocol's unspecified adapter.
+        index = frame.interface_index
+        if index:
+            adapter = (self.selected_interfaces[index - 1]
+                       if index <= len(self.selected_interfaces) else str(index))
+            label += f":{adapter}"
+        engine._ingest(packet, label)
+
     def feed(self, data: bytes) -> list[RemotePacketFrame]:
         if len(data) > MAX_REMOTE_MESSAGE_SIZE:
             raise ValueError("remote sensor message exceeded limit")

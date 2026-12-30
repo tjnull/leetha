@@ -31,7 +31,13 @@ class LeethaConfig:
     bpf_filter: str = ""
 
     # Performance
-    worker_count: int = 4
+    worker_count: int = 1
+    retention_enabled: bool = False
+    retention_days: int = 7
+    summary_days: int = 90
+    evidence_ttl_hours: int = 168
+    database_limit_mb: int = 0
+    min_disk_free_mb: int = 512
     db_batch_size: int = 50
     db_flush_interval: float = 0.1
 
@@ -93,7 +99,9 @@ class LeethaConfig:
             return
 
         # Migrate data files (DB, settings, patterns, etc.)
-        if old_data.is_dir() and not self.db_path.exists():
+        # A migrated installation normally has no leetha.db. Do not pull a
+        # stale database or credentials back into its active data directory.
+        if old_data.is_dir() and not self.db_path.exists() and not (self.data_dir / "postgres.dsn").exists():
             self.data_dir.mkdir(parents=True, exist_ok=True)
             for item in old_data.iterdir():
                 dest = self.data_dir / item.name
@@ -117,7 +125,7 @@ _config: LeethaConfig | None = None
 def get_config() -> LeethaConfig:
     global _config
     if _config is None:
-        _config = LeethaConfig()
+        _config = load_config()
     return _config
 
 
@@ -130,7 +138,8 @@ _SETTINGS_FILE = "settings.json"
 
 _PERSISTABLE_FIELDS = [
     "web_host", "web_port", "web_tls", "web_tls_cert", "web_tls_key",
-    "worker_count",
+    "worker_count", "retention_enabled", "retention_days", "summary_days", "evidence_ttl_hours",
+    "database_limit_mb", "min_disk_free_mb",
     "db_batch_size", "db_flush_interval", "sync_interval_days",
     "bpf_filter", "probe_enabled", "probe_max_concurrent",
     "probe_cooldown_seconds",
@@ -138,6 +147,28 @@ _PERSISTABLE_FIELDS = [
     "baseline_learning_mode", "baseline_quiet_period_minutes",
     "baseline_max_window_days",
 ]
+
+
+CAPTURE_LIMITS = {
+    "worker_count": (1, 16), "db_batch_size": (1, 256),
+    "db_flush_interval": (0.01, 30), "retention_days": (1, 3650),
+    "summary_days": (1, 3650), "evidence_ttl_hours": (1, 87600),
+    "database_limit_mb": (0, 10000000), "min_disk_free_mb": (0, 1000000),
+}
+
+
+def validate_capture_settings(data):
+    if not isinstance(data, dict):
+        raise ValueError("Settings must be an object")
+    if "retention_enabled" in data and type(data["retention_enabled"]) is not bool:
+        raise ValueError("retention_enabled must be a boolean")
+    for name, (low, high) in CAPTURE_LIMITS.items():
+        if name not in data:
+            continue
+        value = data[name]
+        kind = (int, float) if name == "db_flush_interval" else (int,)
+        if type(value) not in kind or not low <= value <= high:
+            raise ValueError(f"{name} must be between {low} and {high}")
 
 
 def save_config(config: LeethaConfig) -> None:
@@ -171,8 +202,20 @@ def load_config(
     config = LeethaConfig(**kwargs)
     settings_path = config.data_dir / _SETTINGS_FILE
     if settings_path.exists():
-        saved = json.loads(settings_path.read_text())
+        import logging
+        try:
+            saved = json.loads(settings_path.read_text())
+            if not isinstance(saved, dict):
+                raise ValueError("Expected a settings object")
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Cannot read settings, using defaults: %s", exc)
+            return config
         for key, value in saved.items():
             if key in _PERSISTABLE_FIELDS and hasattr(config, key):
-                setattr(config, key, value)
+                try:
+                    validate_capture_settings({key: value})
+                except ValueError as exc:
+                    logging.getLogger(__name__).warning("Using default for %s", exc)
+                    continue
+                setattr(config, key, float(value) if key == "db_flush_interval" else value)
     return config

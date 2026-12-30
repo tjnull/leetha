@@ -49,8 +49,11 @@ class HostRepository:
                                    mac_randomized, real_hw_addr, disposition)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(hw_addr) DO UPDATE SET
-                    ip_addr = COALESCE(excluded.ip_addr, hosts.ip_addr),
-                    ip_v6 = COALESCE(excluded.ip_v6, hosts.ip_v6),
+                    discovered_at = MIN(hosts.discovered_at, excluded.discovered_at),
+                    ip_addr = CASE WHEN excluded.last_active < hosts.last_active THEN hosts.ip_addr
+                        ELSE COALESCE(excluded.ip_addr, hosts.ip_addr) END,
+                    ip_v6 = CASE WHEN excluded.last_active < hosts.last_active THEN hosts.ip_v6
+                        ELSE COALESCE(excluded.ip_v6, hosts.ip_v6) END,
                     last_active = CASE
                         WHEN (julianday(excluded.last_active) - julianday(hosts.last_active)) * 86400 >= 30
                         THEN excluded.last_active

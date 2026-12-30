@@ -71,7 +71,7 @@ def cap_evidence(
     max_per_source: int = 3,
     max_total: int = 100,
 ) -> list[Evidence]:
-    """Keep the most recent N evidence items per source, capped at max_total."""
+    """Keep the strongest observations per source, preferring newer ties."""
     if not evidence:
         return []
 
@@ -81,10 +81,10 @@ def cap_evidence(
 
     result = []
     for source, items in by_source.items():
-        items.sort(key=lambda e: e.certainty, reverse=True)
+        items.sort(key=lambda e: (e.certainty, e.observed_at.timestamp()), reverse=True)
         result.extend(items[:max_per_source])
 
-    result.sort(key=lambda e: e.observed_at, reverse=True)
+    result.sort(key=lambda e: e.observed_at.timestamp(), reverse=True)
     return result[:max_total]
 
 
@@ -239,6 +239,38 @@ class VerdictEngine:
         OUI device-type for a multi-product vendor). Non-answer values
         (``unknown`` etc.) are ignored.
         """
+        candidates = self._candidates(evidence, field, demote)
+        if not candidates:
+            return (None, 0.0)
+        winner = max(candidates, key=candidates.get)
+        return winner, min(candidates[winner], 1.0)
+
+    def explain(self, verdict: Verdict) -> dict:
+        """Expose the actual fusion scores alongside post-fusion overrides."""
+        explanations = {}
+        for field in ("vendor", "category", "platform", "platform_version", "model", "hostname"):
+            demote = None
+            if field == "category" and _is_multi_product_vendor(verdict.vendor):
+                demote = {"oui": 0.4}
+            elif field == "model":
+                demote = {"oui": 0.05}
+            candidates = self._candidates(verdict.evidence_chain, field, demote)
+            chosen = getattr(verdict, field)
+            if candidates or chosen:
+                explanations[field] = {
+                    "chosen": chosen,
+                    "adjusted": chosen != (max(candidates, key=candidates.get) if candidates else None),
+                    "candidates": [
+                        {"value": name, "score": round(score, 4),
+                         "sources": sorted({ev.source for ev in verdict.evidence_chain
+                                            if getattr(ev, field) == name and ev.certainty > 0})}
+                        for name, score in sorted(candidates.items(), key=lambda pair: -pair[1])
+                    ],
+                }
+        return explanations
+
+    @staticmethod
+    def _candidates(evidence, field, demote):
         # value -> {source: best score from that source}. Keeping only the
         # best score per source de-duplicates repeated identical evidence
         # (which would otherwise double-count in the fusion).
@@ -259,12 +291,7 @@ class VerdictEngine:
             if score > ss.get(e.source, 0.0):
                 ss[e.source] = score
 
-        if not per_source:
-            return (None, 0.0)
-
-        candidates = {v: _combined_score(ss) for v, ss in per_source.items()}
-        winner = max(candidates, key=candidates.get)  # type: ignore[arg-type]
-        return (winner, min(candidates[winner], 1.0))
+        return {v: _combined_score(ss) for v, ss in per_source.items() if ss}
 
     def _next_valid_hostname(self, evidence: list[Evidence]) -> str | None:
         """Find the best valid hostname from evidence, skipping invalid ones."""

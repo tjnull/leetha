@@ -7,10 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-29 — Capture throughput, PostgreSQL and network mapping
+
 ### Added
 
+- Subnet map for connected IPv4 and IPv6 networks with passive coverage, address history and host details. Inventory, Findings and host summaries now include visual breakdowns.
+- Docker Compose provisions PostgreSQL 18 and verifies existing SQLite data on first startup. The standalone image requires PostgreSQL. Native packages now include the driver.
+- Capture Health shows rates, loss, queue and storage pressure, per-input counts and latency. Prometheus exposes the same measurements.
+- Device evidence now shows competing identity values, source interfaces, VLAN tags and fingerprint changes.
+- PostgreSQL can serve as primary storage. `leetha db migrate --check` verifies a SQLite snapshot in a transaction and rolls back. Save the connection in `postgres.dsn` and verify it with `leetha db status`.
+- Collectors can archive sightings, inventory and hourly summaries to PostgreSQL.
+- Show the original white-and-teal device icons at every map zoom level and mark recent activity on inferred links.
 - Show the last successful fingerprint feed sync, entry count, and upstream ETag in Sources when available.
 - Add a 100,000-device benchmark for the OUI placeholder upgrade.
+
+### Changed
+
+- Include key identifiers and CA key usage in newly generated certificates for strict TLS clients. Existing certificates are preserved.
+- Batch SQLite writes on the capture worker, support optional parallel analysis and drain accepted packets during shutdown.
+- Preserve capture times and adapter attribution for PCAP, SSH and remote sensors. Historical imports preserve current identities.
+- Aggregate sightings hourly before pruning. Automatic deletion is opt-in to protect existing installations and imported records.
 
 ### Fixed
 

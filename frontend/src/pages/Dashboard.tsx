@@ -10,41 +10,42 @@ import {
 } from "@/lib/api";
 import { StatCard } from "@/components/shared/StatCard";
 import { DeviceDrawer } from "@/components/shared/DeviceDrawer";
-import { getDeviceTypeColor } from "@/lib/constants";
-// cn removed — not used on this page
-import { Monitor, Bell, Radio, Layers, ArrowRight } from "lucide-react";
+import { ActivityChart } from "@/components/dashboard/ActivityChart";
+import { ProtocolChart } from "@/components/dashboard/ProtocolChart";
+import { Link } from "react-router-dom";
+import { ArrowRight, ArrowRightLeft, Check } from "lucide-react";
+import { IconCapture, IconDevices, IconNetworkThreats } from "@/components/layout/SidebarIcons";
+import { IconProtocols } from "@/components/dashboard/IconProtocols";
+import { getDeviceIcon } from "@/components/topology/icons";
 import { Button } from "@/components/ui/button";
-import type { WsStatus, WsMessage } from "@/hooks/use-websocket";
-import {
-  AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  PieChart, Pie, Cell, LineChart, Line, BarChart, Bar,
-} from "recharts";
+import type { WsMessage } from "@/hooks/use-websocket";
+import { cn } from "@/lib/utils";
 
 interface DashboardProps {
-  wsStatus: WsStatus;
   subscribe: (handler: (msg: WsMessage) => void) => () => void;
 }
 
-// --- Protocol colors for pie chart ---
-const PROTO_COLORS: Record<string, string> = {
-  arp: "#00e5ff", tcp_syn: "#448aff", dhcpv4: "#69f0ae", dhcpv6: "#4caf50",
-  mdns: "#ffd740", dns: "#ffca28", ssdp: "#ea80fc", netbios: "#ff9100",
-  tls: "#ce93d8", icmpv6: "#26c6da", ip_observed: "#64748b",
-  http_useragent: "#f87171", dns_answer: "#38bdf8", banner: "#bdbdbd",
-};
-
-const PIE_FALLBACK_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#06b6d4", "#84cc16"];
-
-function getProtoColor(proto: string, index: number): string {
-  return PROTO_COLORS[proto] ?? PIE_FALLBACK_COLORS[index % PIE_FALLBACK_COLORS.length] ?? "#64748b";
+function severityColor(severity: string) {
+  switch (severity.toLowerCase()) {
+    case "critical": case "high": case "threat": return "text-destructive bg-destructive/10";
+    case "warning": case "suspicious": case "medium": return "text-warning bg-warning/10";
+    default: return "text-info bg-info/10";
+  }
 }
 
-// --- Helpers ---
+function total(counts?: number[]) {
+  return counts?.reduce((sum, n) => sum + n, 0);
+}
+
+function EmptyRow({ children }: { children: React.ReactNode }) {
+  return <div className="grid min-h-36 place-items-center p-4 text-sm text-muted-foreground" role="status">{children}</div>;
+}
 
 function formatTimeAgo(ts: string | null): string {
   if (!ts) return "--";
   try {
     const diff = Date.now() - new Date(ts).getTime();
+    if (!Number.isFinite(diff)) return "—";
     if (diff < 60000) return "just now";
     if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
     if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
@@ -56,42 +57,19 @@ function confColor(c: number): string {
   if (c >= 80) return "hsl(var(--success))"; if (c >= 50) return "hsl(var(--warning))"; return "hsl(var(--destructive))";
 }
 
-function buildHourlyData(counts: number[]): Array<{ hour: string; value: number }> {
-  return counts.map((v, i) => ({
-    hour: `${i.toString().padStart(2, "0")}:00`,
-    value: v,
-  }));
-}
-
-// --- Custom Recharts tooltip ---
-
-function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: Array<{ value: number }>; label?: string }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-lg bg-card border border-border px-3 py-2 text-xs shadow-lg">
-      <div className="text-muted-foreground">{label}</div>
-      <div className="font-semibold">{payload[0]?.value?.toLocaleString()}</div>
-    </div>
-  );
-}
-
-// ═══════════════════════════════════════════
-//  Main Dashboard
-// ═══════════════════════════════════════════
-
-export default function Dashboard({ wsStatus, subscribe }: DashboardProps) {
+export default function Dashboard({ subscribe }: DashboardProps) {
   const queryClient = useQueryClient();
   const [drawerMac, setDrawerMac] = useState<string | null>(null);
 
   // --- Queries ---
   const { data: statsData, isError: statsError } = useQuery({ queryKey: ["stats"], queryFn: fetchStats, staleTime: 15000, refetchInterval: 30000 });
-  const { data: recentDevices } = useQuery({ queryKey: ["dashboard-recent-devices"], queryFn: () => fetchDevices({ sort: "first_seen", order: "desc", per_page: 10, raw: true }), staleTime: 15000, refetchInterval: 30000 });
-  const { data: alerts = [] } = useQuery({ queryKey: ["dashboard-alerts"], queryFn: () => fetchAlerts(), staleTime: 15000, refetchInterval: 30000 });
-  const { data: activityStats } = useQuery({ queryKey: ["stats-activity"], queryFn: fetchActivityStats, staleTime: 30000, refetchInterval: 30000 });
-  const { data: protoStats } = useQuery({ queryKey: ["stats-protocols"], queryFn: fetchProtocolStats, staleTime: 30000, refetchInterval: 30000 });
-  const { data: alertTrend } = useQuery({ queryKey: ["stats-alert-trend"], queryFn: fetchAlertTrend, staleTime: 60000, refetchInterval: 60000 });
-  const { data: newDevices } = useQuery({ queryKey: ["stats-new-devices"], queryFn: fetchNewDevicesTimeline, staleTime: 30000, refetchInterval: 30000 });
-  const { data: topConns } = useQuery({ queryKey: ["stats-top-connections"], queryFn: fetchTopConnections, staleTime: 60000, refetchInterval: 60000 });
+  const { data: recentDevices, isError: recentDevicesError } = useQuery({ queryKey: ["dashboard-recent-devices"], queryFn: () => fetchDevices({ sort: "first_seen", order: "desc", per_page: 10, raw: true }), staleTime: 15000, refetchInterval: 30000 });
+  const { data: alerts, isError: alertsError } = useQuery({ queryKey: ["dashboard-alerts"], queryFn: () => fetchAlerts({ per_page: 5 }), staleTime: 15000, refetchInterval: 30000 });
+  const { data: activityStats, isError: activityStatsError } = useQuery({ queryKey: ["stats-activity"], queryFn: fetchActivityStats, staleTime: 30000, refetchInterval: 30000 });
+  const { data: protoStats, isError: protoStatsError } = useQuery({ queryKey: ["stats-protocols"], queryFn: fetchProtocolStats, staleTime: 30000, refetchInterval: 30000 });
+  const { data: alertTrend, isError: alertTrendError } = useQuery({ queryKey: ["stats-alert-trend"], queryFn: fetchAlertTrend, staleTime: 60000, refetchInterval: 60000 });
+  const { data: newDevices, isError: newDevicesError } = useQuery({ queryKey: ["stats-new-devices"], queryFn: fetchNewDevicesTimeline, staleTime: 30000, refetchInterval: 30000 });
+  const { data: topConns, isError: topConnsError } = useQuery({ queryKey: ["stats-top-connections"], queryFn: fetchTopConnections, staleTime: 60000, refetchInterval: 60000 });
 
   // --- WS: alert + finding toasts + device updates ---
   useEffect(() => {
@@ -121,235 +99,172 @@ export default function Dashboard({ wsStatus, subscribe }: DashboardProps) {
     });
   }, [subscribe, queryClient]);
 
-  // --- Derived ---
-  const deviceCount = statsData?.device_count ?? 0;
-  const alertCount = statsData?.alert_count ?? 0;
-  const devices = recentDevices?.devices ?? [];
-  const recentAlerts = alerts.slice(0, 5);
-  const hourlyData = buildHourlyData(activityStats?.hourly_counts ?? []);
-  const newDeviceData = buildHourlyData(newDevices?.hourly_counts ?? []);
-  const alertTrendData = buildHourlyData(alertTrend?.hourly_counts ?? []);
-  const protocols = protoStats?.protocols ?? [];
-  const connections = topConns?.connections ?? [];
+  const observations = activityStats?.hourly_counts;
+  const discoveries = newDevices?.hourly_counts;
+  const findings = alertTrend?.hourly_counts;
+  const protocols = protoStats?.protocols;
+  const devices = recentDevices?.devices;
+  const connections = topConns?.connections;
+  const [expanded, setExpanded] = useState(false);
+  const [dismissing, setDismissing] = useState<number | null>(null);
 
-  const handleDismiss = async (id: number) => {
-    await acknowledgeAlert(id);
-    queryClient.invalidateQueries({ queryKey: ["dashboard-alerts"] });
-    queryClient.invalidateQueries({ queryKey: ["stats"] });
-  };
+  async function handleDismiss(id: number) {
+    setDismissing(id);
+    try {
+      await acknowledgeAlert(id);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["dashboard-alerts"] }),
+        queryClient.invalidateQueries({ queryKey: ["stats"] }),
+      ]);
+    } catch {
+      toast.error("Could not dismiss the finding.");
+    } finally {
+      setDismissing(null);
+    }
+  }
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4 sm:space-y-5">
       {statsError && (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-          Unable to connect to backend. Make sure leetha is running.
+        <div role="alert" className="border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          Unable to refresh network totals. Check that Leetha is running.
         </div>
       )}
-      {/* Row 1: Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatCard icon={Monitor} label="Hosts Identified" value={deviceCount.toLocaleString()} sub="identified on the wire" accent="primary" />
-        <StatCard icon={Bell} label="Active Findings" value={alertCount} sub={alertCount > 0 ? "pending review" : "all clear"} accent={alertCount > 0 ? "destructive" : "success"} />
-        <StatCard icon={Radio} label="Capture Engine" value={wsStatus === "connected" ? "Active" : "Inactive"} sub="monitoring adapters" accent="success" />
-        <StatCard icon={Layers} label="Protocols" value={protocols.length} sub="detected in last 24h" accent="warning" />
+      <div className="grid grid-cols-2 gap-3 @[800px]:grid-cols-4 @[950px]:gap-5">
+        <StatCard icon={IconDevices} label="Hosts identified" value={statsData?.device_count} accent="text-info"
+          sub={discoveries ? `${total(discoveries)?.toLocaleString()} new in 24h` : "All hosts"} series={discoveries} />
+        <StatCard icon={IconCapture} label="Observations" value={total(observations)} accent="text-primary"
+          sub="Last 24 hours" series={observations} />
+        <StatCard icon={IconNetworkThreats} label="Active findings" value={statsData?.alert_count} accent="text-destructive"
+          sub={findings ? `${total(findings)?.toLocaleString()} new in 24h` : "Pending review"} series={findings} />
+        <StatCard icon={IconProtocols} label="Protocols" value={protocols?.length} accent="text-violet"
+          sub={protocols?.length === 15 ? "Top 15 in 24h" : "Last 24 hours"} series={protocols?.map(p => p.count)} bars />
       </div>
 
-      {/* Row 2: 24-Hour Activity (full width area chart) */}
-      <div className="rounded-xl bg-card border border-border p-4">
-        <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">24-Hour Packet Activity</h3>
-        <div className="h-40">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={hourlyData}>
-              <defs>
-                <linearGradient id="activityGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                  <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <XAxis dataKey="hour" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} interval={3} />
-              <YAxis tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} width={35} />
-              <Tooltip content={<ChartTooltip />} />
-              <Area type="monotone" dataKey="value" stroke="#3b82f6" strokeWidth={2} fill="url(#activityGrad)" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+      <div className="grid gap-4 @[900px]:grid-cols-[minmax(0,1.6fr)_minmax(400px,1fr)] sm:gap-5">
+        <ActivityChart series={[
+          { counts: observations, error: activityStatsError },
+          { counts: discoveries, error: newDevicesError },
+          { counts: findings, error: alertTrendError },
+        ]} />
+        <ProtocolChart data={protocols} error={protoStatsError} />
       </div>
 
-      {/* Row 3: New Devices Timeline (full width bar chart) */}
-      <div className="rounded-xl bg-card border border-border p-4">
-        <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">New Hosts Discovered (24h)</h3>
-        <div className="h-28">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={newDeviceData}>
-              <XAxis dataKey="hour" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} interval={3} />
-              <YAxis tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} width={35} allowDecimals={false} />
-              <Tooltip content={<ChartTooltip />} />
-              <Bar dataKey="value" fill="#10b981" radius={[2, 2, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Row 4: Protocol Distribution + Alert Trend */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Protocol Distribution (pie chart) */}
-        <div className="rounded-xl bg-card border border-border p-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">Protocol Distribution (24h)</h3>
-          <div className="flex items-center gap-4">
-            <div className="w-40 h-40 shrink-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={protocols.map((p) => ({ name: p.protocol, value: p.count }))}
-                    cx="50%" cy="50%"
-                    innerRadius={35} outerRadius={65}
-                    paddingAngle={2}
-                    dataKey="value"
-                    stroke="none"
-                  >
-                    {protocols.map((p, i) => (
-                      <Cell key={p.protocol} fill={getProtoColor(p.protocol, i)} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(value) => Number(value).toLocaleString()} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="flex-1 space-y-1 overflow-hidden">
-              {protocols.slice(0, 8).map((p, i) => {
-                const total = protocols.reduce((s, x) => s + x.count, 0) || 1;
-                const pct = ((p.count / total) * 100).toFixed(0);
-                return (
-                  <div key={p.protocol} className="flex items-center gap-2 text-xs">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: getProtoColor(p.protocol, i) }} />
-                    <span className="flex-1 truncate text-muted-foreground">{p.protocol.replace("_", " ")}</span>
-                    <span className="font-semibold tabular-nums">{p.count.toLocaleString()}</span>
-                    <span className="text-muted-foreground/60 w-8 text-right">{pct}%</span>
-                  </div>
-                );
-              })}
-            </div>
+      <div className="grid gap-4 @[900px]:grid-cols-[minmax(0,1.6fr)_minmax(400px,1fr)] sm:gap-5">
+        <section className="@container min-w-0 overflow-hidden border bg-card">
+          <div className="flex items-center justify-between gap-2 p-4 sm:p-5">
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <IconDevices size={20} /> Recent hosts
+            </h2>
+            <Link to="/inventory" className="flex items-center gap-1.5 text-xs font-medium text-primary hover:underline">
+              View inventory <ArrowRight size={14} />
+            </Link>
           </div>
-        </div>
+          {!devices?.length ? <EmptyRow>{recentDevicesError ? "Host data unavailable" : devices ? "No hosts identified yet" : "Loading hosts…"}</EmptyRow> : (
+            <>
+              <div className="grid grid-cols-[1fr_auto] items-center gap-3 border-y bg-secondary/35 px-4 py-2 text-xs font-medium text-muted-foreground @[470px]:grid-cols-[1.35fr_1fr_80px] @[600px]:grid-cols-[1.4fr_1fr_100px_80px] sm:px-5">
+                <span>Host</span>
+                <span className="hidden @[470px]:block">IP address</span>
+                <span className="hidden @[600px]:block">Confidence</span>
+                <span className="text-right">First seen</span>
+              </div>
+              <div className="divide-y">
+                {devices.slice(0, expanded ? 10 : 5).map((d: Device) => {
+                  const mac = d.primary_mac || d.mac;
+                  const Icon = getDeviceIcon(d.device_type);
+                  const ip = d.ip_v4 || d.ip_v6 || "No IP";
+                  return (
+                    <button key={d.mac} onClick={() => setDrawerMac(mac)}
+                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left text-[13px] transition-colors hover:bg-secondary/50 @[470px]:grid-cols-[1.35fr_1fr_80px] @[600px]:grid-cols-[1.4fr_1fr_100px_80px] sm:px-5">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-9 shrink-0 place-items-center bg-secondary text-foreground" title={d.device_type ?? "Host"}>
+                          <Icon size={22} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium" title={d.manufacturer ?? undefined}>
+                            {d.hostname || d.manufacturer || d.device_type || "Unknown host"}
+                          </span>
+                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                            {d.is_randomized_mac && <span title="Randomized MAC" className="mr-1 text-violet">R</span>}
+                            {mac}
+                          </span>
+                          <span className="block truncate font-mono text-xs text-muted-foreground @[470px]:hidden">{ip}</span>
+                        </span>
+                      </span>
+                      <span className="hidden truncate font-mono text-xs @[470px]:block" title={[d.ip_v4, d.ip_v6].filter(Boolean).join(" · ")}>{ip}</span>
+                      <span className="hidden items-center gap-2 @[600px]:flex" style={{ color: confColor(d.confidence) }}>
+                        <span className="h-1.5 w-12 overflow-hidden bg-muted">
+                          <span className="block h-full bg-current" style={{ width: `${d.confidence}%` }} />
+                        </span>
+                        <span className="text-xs tabular-nums">{d.confidence}%</span>
+                      </span>
+                      <span className="text-right text-xs text-muted-foreground" title={d.first_seen ?? undefined}>{formatTimeAgo(d.first_seen)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {devices.length > 5 && (
+                <button className="w-full border-t py-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer hosts" : `Show ${devices.length - 5} more hosts`}</button>
+              )}
+            </>
+          )}
+        </section>
 
-        {/* Alert Trend (line chart) */}
-        <div className="rounded-xl bg-card border border-border p-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">Alert Trend (24h)</h3>
-          <div className="h-40">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={alertTrendData}>
-                <defs>
-                  <linearGradient id="alertGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#ef4444" stopOpacity={0.2} />
-                    <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="hour" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} interval={3} />
-                <YAxis tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} width={35} allowDecimals={false} />
-                <Tooltip content={<ChartTooltip />} />
-                <Area type="monotone" dataKey="value" stroke="transparent" fill="url(#alertGrad)" />
-                <Line type="monotone" dataKey="value" stroke="#ef4444" strokeWidth={2} dot={false} />
-              </LineChart>
-            </ResponsiveContainer>
+        <section className="min-w-0 border bg-card">
+          <div className="flex items-center justify-between gap-2 border-b p-4 sm:p-5">
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <IconNetworkThreats size={20} /> Recent findings
+            </h2>
+            <Link to="/detections?tab=findings" className="flex items-center gap-1.5 text-xs font-medium text-primary hover:underline">
+              View all <ArrowRight size={14} />
+            </Link>
           </div>
-        </div>
-      </div>
-
-      {/* Row 5: Recently Discovered + Top Connections */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Recently Discovered */}
-        <div className="rounded-xl bg-card border border-border p-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">
-            Recently Identified <span className="font-normal text-muted-foreground/60">(latest 10)</span>
-          </h3>
-          {devices.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
-              <Monitor size={24} className="mb-2 opacity-30" />
-              <p className="text-xs">No hosts identified yet</p>
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {devices.map((d: Device) => {
-                const mac = d.primary_mac || d.mac;
-                return (
-                  <button key={mac} onClick={() => setDrawerMac(mac)}
-                    className="w-full flex items-start gap-3 px-3 py-2.5 rounded-lg hover:bg-primary/[0.04] transition-colors text-left">
-                    <span className="w-2 h-2 rounded-full shrink-0 mt-1.5" style={{ background: getDeviceTypeColor(d.device_type) }} />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-0.5">
-                        <span className="font-data text-xs text-foreground">{mac}</span>
-                        {d.is_randomized_mac && <span className="text-[8px] font-bold px-1 rounded bg-purple-500/15 text-purple-400">R</span>}
-                        <span className="text-xs text-muted-foreground ml-auto">{d.manufacturer || "Unknown"}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {d.ip_v4 && <span className="font-data text-[11px] text-muted-foreground">{d.ip_v4}</span>}
-                        {d.ip_v6 && <span className="font-data text-[10px] text-muted-foreground/60 truncate max-w-[200px]" title={d.ip_v6}>{d.ip_v6}</span>}
-                        {!d.ip_v4 && !d.ip_v6 && <span className="text-[11px] text-muted-foreground/40">No IP</span>}
-                      </div>
+          {!alerts?.length ? <EmptyRow>{alertsError ? "Findings unavailable" : alerts ? "No active findings" : "Loading findings…"}</EmptyRow> : (
+            <div className="divide-y px-4 sm:px-5">
+              {alerts.slice(0, 5).map(alert => (
+                <div key={alert.id} className="flex items-center gap-2 py-3">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={cn("px-1.5 py-0.5 text-[11px] font-semibold capitalize", severityColor(alert.severity))}>{alert.severity}</span>
+                      <span className="break-all text-[13px] font-medium capitalize">{alert.alert_type.replace(/_/g, " ")}</span>
+                      <span className="ml-auto text-xs text-muted-foreground" title={alert.timestamp}>{formatTimeAgo(alert.timestamp)}</span>
                     </div>
-                    <div className="flex flex-col items-end shrink-0">
-                      <span className="text-[11px] font-semibold" style={{ color: confColor(d.confidence) }}>{d.confidence}%</span>
-                      <span className="text-[10px] text-muted-foreground/50">{formatTimeAgo(d.first_seen)}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Top Connections */}
-        <div className="rounded-xl bg-card border border-border p-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">
-            Top Connections <span className="font-normal text-muted-foreground/60">(24h)</span>
-          </h3>
-          {connections.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
-              <ArrowRight size={24} className="mb-2 opacity-30" />
-              <p className="text-xs">No connection data yet</p>
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {connections.slice(0, 10).map((c, i) => {
-                const maxCount = connections[0]?.count ?? 1;
-                const pct = (c.count / maxCount) * 100;
-                return (
-                  <div key={`${c.src}-${c.dst}-${i}`} className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-secondary/30 transition-colors text-xs">
-                    <span className="font-data text-foreground w-28 truncate">{c.src}</span>
-                    <ArrowRight size={12} className="text-muted-foreground/40 shrink-0" />
-                    <span className="font-data text-foreground w-28 truncate">{c.dst}</span>
-                    <div className="flex-1 h-1.5 bg-muted/50 rounded-full overflow-hidden mx-2">
-                      <div className="h-full rounded-full bg-primary/60" style={{ width: `${pct}%` }} />
-                    </div>
-                    <span className="font-semibold tabular-nums text-muted-foreground w-12 text-right">{c.count.toLocaleString()}</span>
+                    <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground" title={alert.message}>{alert.message}</p>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Row 6: Recent Alerts */}
-      {recentAlerts.length > 0 && (
-        <div className="rounded-xl bg-card border border-border p-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">
-            Recent Findings <span className="font-normal text-muted-foreground/60">({recentAlerts.length})</span>
-          </h3>
-          <div className="space-y-1">
-            {recentAlerts.map((alert) => (
-              <div key={alert.id} className="flex items-start justify-between px-3 py-2 rounded-lg hover:bg-secondary/30 transition-colors">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-xs font-semibold uppercase">{alert.alert_type}</div>
-                  <div className="text-xs text-muted-foreground truncate">{alert.message}</div>
+                  <Button variant="ghost" size="icon-sm" className="text-muted-foreground" title="Dismiss finding"
+                    aria-label={`Dismiss ${alert.alert_type} finding`} disabled={dismissing !== null} onClick={() => handleDismiss(alert.id)}>
+                    <Check />
+                  </Button>
                 </div>
-                <Button variant="ghost" size="sm" className="text-xs shrink-0 h-6" onClick={() => handleDismiss(alert.id)}>Dismiss</Button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <section className="border bg-card p-4 sm:p-5">
+        <h2 className="mb-4 flex flex-wrap items-center gap-2 text-base font-semibold">
+          <ArrowRightLeft size={18} className="text-primary" /> Top connections
+          <span className="ml-auto text-xs font-normal text-muted-foreground">Observations · Last 24 hours</span>
+        </h2>
+        {!connections?.length ? <EmptyRow>{topConnsError ? "Connection data unavailable" : connections ? "No connections observed" : "Loading connections…"}</EmptyRow> : (
+          <div className="space-y-3">
+            {connections.slice(0, 10).map((c, i) => (
+              <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2 text-xs @[560px]:grid-cols-[1fr_auto_1fr_2fr_5rem]">
+                <span className="truncate font-mono" title={c.src}>{c.src}</span>
+                <ArrowRight size={14} className="text-muted-foreground" />
+                <span className="truncate font-mono" title={c.dst}>{c.dst}</span>
+                <div className="col-span-full row-start-2 h-1.5 bg-muted @[560px]:col-auto @[560px]:row-auto">
+                  <div className="h-full bg-primary/80" style={{ width: `${100 * c.count / (connections[0]?.count || 1)}%` }} />
+                </div>
+                <span className="text-right font-medium tabular-nums">{c.count.toLocaleString()}</span>
               </div>
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </section>
 
-      {/* Row 7: Network Visibility Report */}
       <NetworkVisibility />
 
       <DeviceDrawer mac={drawerMac} open={!!drawerMac} onClose={() => setDrawerMac(null)} />
@@ -384,14 +299,14 @@ function NetworkVisibility() {
   if (subnets.length === 0) return null;
 
   const levelColors: Record<string, { bg: string; text: string; dot: string }> = {
-    excellent: { bg: "bg-green-500/10 border-green-500/20", text: "text-green-400", dot: "bg-green-500" },
-    good: { bg: "bg-blue-500/10 border-blue-500/20", text: "text-blue-400", dot: "bg-blue-500" },
-    partial: { bg: "bg-yellow-500/10 border-yellow-500/20", text: "text-yellow-400", dot: "bg-yellow-500" },
-    limited: { bg: "bg-red-500/10 border-red-500/20", text: "text-red-400", dot: "bg-red-500" },
+    excellent: { bg: "bg-green-500/10 border-green-500/20", text: "text-success", dot: "bg-green-500" },
+    good: { bg: "bg-blue-500/10 border-blue-500/20", text: "text-info", dot: "bg-blue-500" },
+    partial: { bg: "bg-yellow-500/10 border-yellow-500/20", text: "text-warning", dot: "bg-yellow-500" },
+    limited: { bg: "bg-red-500/10 border-red-500/20", text: "text-destructive", dot: "bg-red-500" },
   };
 
   return (
-    <div className="rounded-xl bg-card border border-border p-4">
+    <div className="bg-card border border-border p-4">
       <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">
         Network Visibility <span className="font-normal text-muted-foreground/60">by subnet</span>
       </h3>
@@ -399,10 +314,10 @@ function NetworkVisibility() {
         {subnets.map((sub) => {
           const colors = levelColors[sub.visibility_level] ?? levelColors["limited"]!;
           return (
-            <div key={sub.subnet} className={`rounded-lg border px-4 py-3 ${colors.bg}`}>
-              <div className="flex items-center justify-between mb-2">
+            <div key={sub.subnet} className={`border px-4 py-3 ${colors.bg}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-3">
-                  <span className={`w-2.5 h-2.5 rounded-full ${colors.dot}`} />
+                  <span className={`w-2.5 h-2.5 ${colors.dot}`} />
                   <span className="font-data text-sm font-semibold">{sub.subnet}</span>
                   <span className="text-xs text-muted-foreground">{sub.total_devices} hosts</span>
                 </div>
@@ -416,7 +331,7 @@ function NetworkVisibility() {
                 {["L2", "DHCP", "mDNS", "SSDP", "TCP/TLS", "DNS"].map((proto) => {
                   const active = sub.coverage_summary.includes(proto);
                   return (
-                    <span key={proto} className={`text-[10px] px-2 py-0.5 rounded-full border ${active ? "border-green-500/30 bg-green-500/10 text-green-400" : "border-border bg-secondary/30 text-muted-foreground/40"}`}>
+                    <span key={proto} className={`text-xs px-2 py-0.5 border ${active ? "border-green-500/30 bg-green-500/10 text-success" : "border-border bg-secondary/30 text-muted-foreground"}`}>
                       {proto} {active ? "✓" : "✗"}
                     </span>
                   );
@@ -424,19 +339,19 @@ function NetworkVisibility() {
               </div>
 
               {/* Evidence breakdown */}
-              <div className="flex items-center gap-4 text-[10px] text-muted-foreground mb-1">
-                <span><span className="text-green-400 font-semibold">{sub.rich_evidence}</span> well-identified</span>
-                <span><span className="text-yellow-400 font-semibold">{sub.limited_evidence}</span> limited</span>
-                <span><span className="text-red-400 font-semibold">{sub.no_evidence}</span> unknown</span>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground mb-1">
+                <span><span className="text-success font-semibold">{sub.rich_evidence}</span> well-identified</span>
+                <span><span className="text-warning font-semibold">{sub.limited_evidence}</span> limited</span>
+                <span><span className="text-destructive font-semibold">{sub.no_evidence}</span> unknown</span>
               </div>
 
               {/* Gaps */}
               {sub.gaps.length > 0 && (
                 <div className="mt-2 space-y-1">
                   {sub.gaps.slice(0, 2).map((gap) => (
-                    <div key={gap.protocol} className="text-[10px] text-muted-foreground">
-                      <span className="text-yellow-400 font-medium">Missing {gap.protocol}:</span> {gap.impact}.{" "}
-                      <span className="text-foreground/50">{gap.fix}</span>
+                    <div key={gap.protocol} className="text-xs text-muted-foreground">
+                      <span className="text-warning font-medium">Missing {gap.protocol}:</span> {gap.impact}.{" "}
+                      <span className="text-muted-foreground">{gap.fix}</span>
                     </div>
                   ))}
                 </div>

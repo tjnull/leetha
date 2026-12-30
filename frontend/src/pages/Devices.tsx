@@ -1,7 +1,7 @@
 // frontend/src/pages/Devices.tsx
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +24,7 @@ import {
   Search,
   Download,
   Monitor,
+  Grid2X2,
   ChevronRight,
   ChevronLeft,
   X,
@@ -36,13 +37,13 @@ import type { WsStatus, WsMessage } from "@/hooks/use-websocket";
 const STATUS_FILTERS = ["all", "new", "known", "suspicious"] as const;
 const STATUS_LABELS: Record<string, string> = {
   all: "All",
-  new: "Unseen",
+  new: "New",
   known: "Recognized",
   suspicious: "Flagged",
 };
 const PAGE_SIZES = [25, 50, 100] as const;
 const CONFIDENCE_OPTIONS = [
-  { label: "Any", value: "" },
+  { label: "Any certainty", value: "" },
   { label: "50+", value: "50" },
   { label: "80+", value: "80" },
   { label: "95+", value: "95" },
@@ -206,6 +207,12 @@ export default function Devices({ subscribe }: DevicesProps) {
 
   const devices = deviceData?.devices ?? [];
   const total = deviceData?.total ?? 0;
+  const groups = new Map<string, number>();
+  for (const host of devices) {
+    const category = host.device_type || "unknown";
+    groups.set(category, (groups.get(category) ?? 0) + 1);
+  }
+  const categories = Array.from(groups).sort((a, b) => b[1] - a[1]);
   const totalPages = deviceData?.pages ?? 1;
 
   // --- WebSocket: throttled invalidation ---
@@ -255,27 +262,25 @@ export default function Devices({ subscribe }: DevicesProps) {
   const showEnd = Math.min(page * perPage, total);
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
+    <div className="min-w-0 space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <Monitor size={18} className="text-primary" />
-            <h2 className="text-lg font-semibold">Devices</h2>
-          </div>
           <span className="text-sm text-muted-foreground">
             <span className="font-semibold text-foreground">
               {total.toLocaleString()}
             </span>{" "}
-            total
+            hosts
           </span>
+          <Button asChild size="sm" variant="outline">
+            <Link to="/subnets"><Grid2X2 />Subnet map</Link>
+          </Button>
           {isFetching && (
             <span className="text-[11px] text-muted-foreground animate-pulse">
               Loading...
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Select
             value={String(perPage)}
             onValueChange={(v) => setParam({ per_page: v, page: "1" })}
@@ -307,11 +312,11 @@ export default function Devices({ subscribe }: DevicesProps) {
 
       {/* Bulk action toolbar (Phase A.2 follow-up) */}
       {selectedMacs.size > 0 && (
-        <div className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 flex items-center justify-between">
+        <div className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm">
             <span className="font-semibold">{selectedMacs.size}</span> device(s) selected
           </span>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="default"
@@ -383,10 +388,25 @@ export default function Devices({ subscribe }: DevicesProps) {
       )}
 
       {/* Filter bar */}
+      {devices.length > 0 && <section aria-label="Categories on this page" className="border bg-card p-4 space-y-3">
+        <div className="flex flex-wrap gap-x-5 gap-y-2 items-center text-xs">
+          <span className="font-semibold">Host categories <span className="font-normal text-muted-foreground">· {devices.length} on this page</span></span>
+          {categories.map(([name, count]) => <button key={name} type="button"
+            aria-pressed={deviceType === name}
+            onClick={() => setParam({ device_type: deviceType === name ? "" : name, page: "1" })}
+            className="flex items-center gap-2 text-muted-foreground capitalize hover:text-foreground aria-pressed:text-primary">
+            <i className="size-2" style={{ background: getDeviceTypeColor(name) }} />
+            {name.replace(/_/g, " ")} <strong className="text-foreground">{count}</strong>
+          </button>)}
+        </div>
+        <div className="flex gap-0.5 h-2" aria-hidden>
+          {categories.map(([name, count]) => <div key={name} title={name} style={{ flex: count, background: getDeviceTypeColor(name) }} />)}
+        </div>
+      </section>}
       <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 items-center gap-2 max-sm:[&>button]:w-full sm:flex sm:flex-wrap">
           {/* Search */}
-          <div className="relative flex-1 min-w-[200px] max-w-md">
+          <div className="relative col-span-full flex-1 sm:min-w-[200px] sm:max-w-md">
             <Search
               size={15}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -469,7 +489,7 @@ export default function Devices({ subscribe }: DevicesProps) {
               setParam({ confidence_min: v === "__any__" ? "" : v, page: "1" })
             }
           >
-            <SelectTrigger size="sm" className="w-28 text-xs">
+            <SelectTrigger size="sm" className="w-36 text-xs">
               <SelectValue placeholder="Certainty" />
             </SelectTrigger>
             <SelectContent>
@@ -543,11 +563,11 @@ export default function Devices({ subscribe }: DevicesProps) {
               setParam({ is_online: v === "__any__" ? "" : v, page: "1" })
             }
           >
-            <SelectTrigger size="sm" className="w-28 text-xs">
+            <SelectTrigger size="sm" className="w-36 text-xs">
               <SelectValue placeholder="Presence" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="__any__">Any</SelectItem>
+              <SelectItem value="__any__">Any presence</SelectItem>
               <SelectItem value="true">Online</SelectItem>
               <SelectItem value="false">Offline</SelectItem>
             </SelectContent>
@@ -567,7 +587,7 @@ export default function Devices({ subscribe }: DevicesProps) {
         </div>
 
         {/* Status filter buttons */}
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {STATUS_FILTERS.map((f) => (
             <button
               key={f}
@@ -593,11 +613,11 @@ export default function Devices({ subscribe }: DevicesProps) {
       )}
 
       {/* Table */}
-      <div className="rounded-xl border border-border overflow-hidden">
+      <div className="rounded-xl border border-border bg-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
-              <tr className="bg-card border-b border-border">
+              <tr className="bg-secondary/50 border-b border-border">
                 <th className="w-10 px-3 py-3 text-left">
                   <input
                     type="checkbox"
@@ -750,7 +770,7 @@ export default function Devices({ subscribe }: DevicesProps) {
                             }}
                           />
                           <span>
-                            {d.device_type ?? (
+                            {d.device_type?.replace(/_/g, " ") ?? (
                               <span className="text-muted-foreground/40">
                                 unknown
                               </span>
@@ -862,7 +882,7 @@ export default function Devices({ subscribe }: DevicesProps) {
             hosts
           </span>
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               variant="outline"
               size="sm"

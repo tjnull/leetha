@@ -20,9 +20,9 @@ Invoking `leetha` without arguments drops into an interactive console with guide
 
 | Flag | Purpose |
 |------|---------|
-| `start web` | Open the React web dashboard (replaced the older `initialize` command) |
-| `start cli` | Stream live packets to the terminal (replaced the older `initialize` command) |
-| `--decode` | Expand full protocol fields in `start cli` output |
+| `--web` | Start the web dashboard directly |
+| `--live` | Stream live packets to the terminal |
+| `--decode` | Expand full protocol fields in `--live` output |
 | `--filter EXPR` | Limit displayed packets by protocol name or `mac=XX:XX:XX` prefix |
 | `--on IFACE` | Restrict display output to a single adapter |
 | `--probe` | Run ServiceProbe plugins alongside passive capture. Enables active probing for deeper service enumeration on discovered endpoints |
@@ -37,26 +37,28 @@ Invoking `leetha` without arguments drops into an interactive console with guide
 | `--tls-cert PATH` | Path to a custom TLS certificate file |
 | `--tls-key PATH` | Path to a custom TLS private key file |
 
+At the interactive `leetha>` prompt, use `start web` or `start cli`. The examples below run from your system shell.
+
 ### Example Invocations
 
 ```bash
 # React dashboard on the default adapter
-leetha start web
+leetha --web
 
 # Dashboard bound to a specific adapter and port
-leetha start web -i enp3s0 --port 9090
+leetha --web -i enp3s0 --port 9090
 
 # Live CLI output with verbose decoding
-leetha start cli --decode -i wlan0
+leetha --live --decode -i wlan0
 
 # Multi-adapter capture with one VPN tunnel
-leetha start web -i eth0 -i tun0:vpn:lab
+leetha --web -i eth0 -i tun0:vpn:lab
 
 # Protocol-filtered live view
-leetha start cli --filter dhcpv4 -i tap0
+leetha --live --filter dhcpv4 -i tap0
 
 # MAC-prefix filtered live view
-leetha start cli --filter mac=00:1A:2B
+leetha --live --filter mac=00:1A:2B
 ```
 
 ---
@@ -70,6 +72,18 @@ leetha sync                        # pull all 17 configured feeds
 leetha sync --list                 # display configured sources and descriptions
 leetha sync --source ja4_fingerprints  # update one source only
 ```
+
+### Access tokens
+
+Use `leetha auth list-tokens` to list token IDs and roles. See [Authentication](Authentication.md#token-management) for issuing or revoking a token and [sign-in help](Authentication.md#sign-in) for the browser workflow.
+
+### Database status
+
+Run `leetha db status` to check the active database and observation counts. See [Enterprise Storage](Enterprise-Storage.md#migrate-an-existing-installation) for migration and recovery guidance.
+
+### Capture files
+
+Use `leetha import capture.pcap` to process a saved recording. The [PCAP Import](PCAP-Import.md) guide covers formats, size limits and uploading from the **Stream** page.
 
 ### `check-bundle` -- Verify a Packaged Executable
 
@@ -175,7 +189,7 @@ From the interactive console, **Ctrl+C** stops whatever is running and returns
 you to the `leetha>` prompt -- so the first press stops the web dashboard, and
 a second exits leetha. `exit` (or Ctrl+D) shuts down the same way.
 
-Run directly (`leetha start web`, `leetha --web`), a single Ctrl+C exits.
+Run directly (`leetha --web`), a single Ctrl+C exits.
 
 ### `dhcp-leases` -- DHCP Lease File Importer
 

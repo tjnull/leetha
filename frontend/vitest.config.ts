@@ -9,6 +9,9 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  server: {
+    fs: { allow: [__dirname, path.resolve(__dirname, "../docs/images")] },
+  },
   test: {
     environment: "jsdom",
     globals: true,

@@ -46,8 +46,8 @@ def build_capture_commands(interface: str) -> list[str]:
     interface = _validate_interface(interface)
     return [
         f"tcpdump -U -w - -i {interface} 2>/dev/null",
-        f"dumpcap -i {interface} -w - 2>/dev/null",
-        f"tshark -i {interface} -w - 2>/dev/null",
+        f"dumpcap -P -i {interface} -w - 2>/dev/null",
+        f"tshark -F pcap -i {interface} -w - 2>/dev/null",
     ]
 
 
@@ -87,21 +87,25 @@ async def ssh_capture(
         for cmd in commands:
             try:
                 log.info("trying remote capture: %s", cmd)
-                proc = await conn.create_process(cmd)
+                proc = await conn.create_process(cmd, encoding=None)
+                received = False
 
                 # Read pcap stream
                 while True:
                     if stop_event and stop_event.is_set():
                         proc.terminate()
                         break
-                    chunk = await asyncio.wait_for(
-                        proc.stdout.read(65536), timeout=5.0
-                    )
+                    try:
+                        chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        continue
                     if not chunk:
                         break
+                    received = True
                     await packet_callback(chunk, interface_label)
 
-                return  # Successful capture ended normally
+                if received or (stop_event and stop_event.is_set()):
+                    return
 
             except (asyncssh.ProcessError, OSError) as e:
                 log.debug("capture tool failed: %s — %s", cmd, e)
@@ -111,3 +115,49 @@ async def ssh_capture(
             "No capture tool found on remote host. "
             "Install tcpdump, dumpcap, or tshark."
         )
+
+
+class PcapStream:
+    """Frame a binary classic-PCAP stream across arbitrary SSH reads."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.header = None
+        self.buffer = bytearray()
+
+    def feed(self, chunk, label):
+        from io import BytesIO
+        from struct import unpack_from
+        from scapy.utils import PcapReader
+
+        self.buffer.extend(chunk)
+        if self.header is None:
+            if len(self.buffer) < 24:
+                return
+            self.header = bytes(self.buffer[:24])
+            del self.buffer[:24]
+            magic = self.header[:4].hex()
+            if magic not in {"d4c3b2a1", "4d3cb2a1", "a1b2c3d4", "a1b23c4d"}:
+                raise ValueError("Expected a classic PCAP stream")
+            self.order = ">" if magic.startswith("a1") else "<"
+        offset = 0
+        while len(self.buffer) - offset >= 16:
+            length, = unpack_from(self.order + "I", self.buffer, offset + 8)
+            if length > 1_048_576:
+                raise ValueError("PCAP record exceeds 1 MiB")
+            if offset + 16 + length > len(self.buffer):
+                break
+            offset += 16 + length
+        if offset:
+            block = self.header + self.buffer[:offset]
+            del self.buffer[:offset]
+            with PcapReader(BytesIO(block)) as reader:
+                for frame in reader:
+                    try:
+                        self.engine._ingest(frame, label)
+                    except Exception:
+                        log.exception("Failed to ingest SSH frame")
+
+    def finish(self):
+        if self.buffer:
+            raise ValueError("Truncated SSH capture stream")

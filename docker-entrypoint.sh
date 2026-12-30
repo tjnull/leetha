@@ -25,12 +25,22 @@ Run with all three capabilities:
 
   docker run --net=host \\
     --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \\
-    leetha --web
+    -e LEETHA_DATABASE_URL leetha --web
 
 Or use docker compose (docker-compose.yml already declares them).
 EOF
         exit 1
     fi
 done
+
+# Compose supplies a private PostgreSQL server. A failed import or mismatched
+# volume must stop startup before opening the dashboard or starting capture.
+if [ -z "${LEETHA_DATABASE_URL:-}" ] && [ ! -f "$LEETHA_DATA_DIR/postgres.dsn" ]; then
+    echo "PostgreSQL required. Use docker compose or set LEETHA_DATABASE_URL." >&2
+    exit 1
+fi
+if [ "${LEETHA_MANAGED_POSTGRES:-}" = 1 ]; then
+    leetha db prepare || exit 1
+fi
 
 exec leetha "$@"

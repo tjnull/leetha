@@ -18,6 +18,7 @@ jobs:
       - run: cd frontend && bun install --frozen-lockfile && bun run build
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: frontend-dist
           path: src/leetha/ui/web/dist/
 
@@ -36,8 +37,13 @@ jobs:
           path: src/leetha/ui/web/dist/
       - run: pip install build
       - run: python -m build --wheel
+      - name: Verify the release wheel
+        run: |
+          python -m pip install dist/*.whl
+          leetha check-bundle
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: wheel
           path: dist/*
 
@@ -54,27 +60,17 @@ jobs:
         with:
           name: frontend-dist
           path: src/leetha/ui/web/dist/
-      - name: Install fpm
+      - name: Install packaging tools
         run: |
-          sudo apt-get update && sudo apt-get install -y ruby ruby-dev
-          sudo gem install fpm
-      - name: Build deb package
-        run: |
-          python -m venv /tmp/leetha-venv
-          /tmp/leetha-venv/bin/pip install .
-          fpm -s dir -t deb \
-            --name leetha \
-            --version ${GITHUB_REF_NAME#v} \
-            --architecture amd64 \
-            --depends python3 \
-            --depends libpcap0.8 \
-            --description "Passive network fingerprinting and analysis engine" \
-            --url "https://github.com/tjnull/leetha" \
-            --license "GPL-3.0" \
-            /tmp/leetha-venv/lib/=/usr/lib/leetha/ \
-            /tmp/leetha-venv/bin/leetha=/usr/bin/leetha
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev
+          sudo gem install fpm -v 1.18.0 --no-document
+          python -m pip install . pyinstaller
+      - name: Build, extract and check the deb package
+        run: bash scripts/build_linux_package.sh deb
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: deb
           path: "*.deb"
 
@@ -91,27 +87,17 @@ jobs:
         with:
           name: frontend-dist
           path: src/leetha/ui/web/dist/
-      - name: Install fpm
+      - name: Install packaging tools
         run: |
-          sudo apt-get update && sudo apt-get install -y ruby ruby-dev rpm
-          sudo gem install fpm
-      - name: Build rpm package
-        run: |
-          python -m venv /tmp/leetha-venv
-          /tmp/leetha-venv/bin/pip install .
-          fpm -s dir -t rpm \
-            --name leetha \
-            --version ${GITHUB_REF_NAME#v} \
-            --architecture x86_64 \
-            --depends python3 \
-            --depends libpcap \
-            --description "Passive network fingerprinting and analysis engine" \
-            --url "https://github.com/tjnull/leetha" \
-            --license "GPL-3.0" \
-            /tmp/leetha-venv/lib/=/usr/lib/leetha/ \
-            /tmp/leetha-venv/bin/leetha=/usr/bin/leetha
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev rpm cpio
+          sudo gem install fpm -v 1.18.0 --no-document
+          python -m pip install . pyinstaller
+      - name: Build, extract and check the rpm package
+        run: bash scripts/build_linux_package.sh rpm
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: rpm
           path: "*.rpm"
 
@@ -130,10 +116,11 @@ jobs:
           path: src/leetha/ui/web/dist/
       - run: |
           pip install . pyinstaller
-          pyinstaller --onefile --name leetha --collect-data leetha src/leetha/cli.py
+          pyinstaller --onefile --name leetha --collect-data leetha --collect-all psycopg_binary src/leetha/cli.py
           dist/leetha check-bundle
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: macos-binary
           path: dist/leetha
 
@@ -152,10 +139,11 @@ jobs:
           path: src/leetha/ui/web/dist/
       - run: |
           pip install . pyinstaller
-          pyinstaller --onefile --name leetha --collect-data leetha src/leetha/cli.py
+          pyinstaller --onefile --name leetha --collect-data leetha --collect-all psycopg_binary src/leetha/cli.py
           .\dist\leetha.exe check-bundle
       - uses: actions/upload-artifact@v6
         with:
+          if-no-files-found: error
           name: windows-binary
           path: dist/leetha.exe
 

@@ -88,6 +88,12 @@ def init_ca(ca_dir: Path) -> None:
         .not_valid_before(now)
         .not_valid_after(now + datetime.timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.KeyUsage(
+            digital_signature=False, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=True,
+            crl_sign=True, encipher_only=False, decipher_only=False,
+        ), critical=True)
         .sign(key, hashes.SHA256())
     )
     _write_key(key, ca_dir / "ca.key")
@@ -124,6 +130,7 @@ def issue_cert(
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(ca_cert.subject)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now)
@@ -200,6 +207,7 @@ def ensure_server_cert(ca_dir: Path) -> tuple[Path, Path]:
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(ca_cert.subject)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now)
@@ -260,6 +268,7 @@ def ensure_web_cert(ca_dir: Path) -> tuple[Path, Path]:
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(ca_cert.subject)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now)

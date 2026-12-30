@@ -155,6 +155,7 @@ struct CaptureHandle {
 }
 
 fn spawn_capture_thread(
+    interface_index: u32,
     iface: &str,
     tx: mpsc::Sender<Vec<u8>>,
     verbose: u8,
@@ -198,7 +199,7 @@ fn spawn_capture_thread(
                 Ok(packet) => {
                     let ts_ns = packet.header.ts.tv_sec as i64 * 1_000_000_000
                         + packet.header.ts.tv_usec as i64 * 1_000;
-                    let frame = serialize_frame(packet.data, ts_ns, 0);
+                    let frame = serialize_frame(packet.data, ts_ns, interface_index);
                     pkts.fetch_add(1, Ordering::Relaxed);
                     byts.fetch_add(packet.data.len() as u64, Ordering::Relaxed);
 
@@ -502,7 +503,7 @@ async fn connect_controlled(
                         // Start new captures
                         let mut started = Vec::new();
                         for iface in &interfaces {
-                            match spawn_capture_thread(iface, pkt_tx.clone(), verbose) {
+                            match spawn_capture_thread(started.len() as u32 + 1, iface, pkt_tx.clone(), verbose) {
                                 Ok(handle) => {
                                     captures.lock().unwrap().insert(iface.clone(), handle);
                                     started.push(iface.clone());

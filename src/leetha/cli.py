@@ -348,7 +348,17 @@ console commands:
     auth_revoke = auth_sub.add_parser("revoke-token", help="Revoke a token by ID")
     auth_revoke.add_argument("id", type=int, help="Token ID to revoke")
 
-    # Import subcommand
+    # Database management
+    database = sub.add_parser("db", help="Initialize PostgreSQL or migrate a SQLite database")
+    commands = database.add_subparsers(dest="db_action", required=True)
+    commands.add_parser("prepare", help="Initialize or verify paired Docker Compose volumes")
+    commands.add_parser("status", help="Report the active database and observation counts")
+    for action in ("init", "migrate"):
+        command = commands.add_parser(action)
+        command.add_argument("--check", action="store_true", help="Verify and roll back the transaction")
+        if action == "migrate":
+            command.add_argument("--source", help="SQLite source (defaults to the configured database)")
+
     import_parser = sub.add_parser("import", help="Import PCAP files for analysis")
     import_parser.add_argument("files", nargs="+", help="PCAP/PCAPNG/CAP files to import")
     import_parser.add_argument(
@@ -383,7 +393,7 @@ console commands:
 
 def _needs_capture(args: argparse.Namespace) -> bool:
     """Return True if the selected mode requires packet capture privileges."""
-    return args.command not in ("sync", "override", "device", "baseline", "dhcp-leases", "patterns", "validate", "probe", "interfaces", "trust", "auth", "import", "remote")
+    return args.command not in ("db", "sync", "override", "device", "baseline", "dhcp-leases", "patterns", "validate", "probe", "interfaces", "trust", "auth", "import", "remote")
 
 
 def _has_capture_privilege() -> bool:
@@ -453,6 +463,11 @@ def main():
     except Exception:
         pass
 
+    if args.command == "db":
+        from leetha.store.migrate import run
+        asyncio.run(run(args))
+        return
+
     if args.command == "check-bundle":
         from leetha.patterns.loader import available_patterns
         from leetha.ui.web.app import _find_wiki_dir, web_dir
@@ -466,7 +481,10 @@ def main():
             raise SystemExit("Missing bundled dashboard: dist/index.html")
         if not (_find_wiki_dir() / "Home.md").is_file():
             raise SystemExit("Missing bundled wiki: Home.md")
-        print("Leetha bundle OK: patterns, dashboard, and wiki are available")
+        from psycopg import pq
+        if not pq.version():
+            raise SystemExit("PostgreSQL client library unavailable")
+        print(f"Leetha bundle OK: patterns, dashboard, wiki and PostgreSQL ({pq.__impl__})")
         return
 
     # --auth/--no-auth is a tri-state (True/False/None) so it can't live in
@@ -793,20 +811,14 @@ def main():
             app = LeethaApp(interfaces=iface_configs or None)
             await app.start()
             try:
+                from leetha.capture.remote.ssh import PcapStream
+                stream = PcapStream(app.capture_engine)
+
                 async def _on_pcap_chunk(chunk, label):
-                    from scapy.utils import rdpcap
-                    import io
-                    try:
-                        pkts = rdpcap(io.BytesIO(chunk))
-                        for pkt in pkts:
-                            result = app.capture_engine._classify(pkt)
-                            if result is not None:
-                                result.interface = label
-                                app.packet_queue.put_nowait(result)
-                    except Exception:
-                        pass
+                    await asyncio.to_thread(stream.feed, chunk, label)
 
                 await ssh_capture(ssh_config, _on_pcap_chunk)
+                stream.finish()
             except KeyboardInterrupt:
                 pass
             finally:
@@ -867,4 +879,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # PyInstaller workers must enter multiprocessing before parsing CLI flags.
+    from multiprocessing import freeze_support
+    freeze_support()
     main()

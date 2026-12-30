@@ -7,7 +7,7 @@ import re as _re
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from leetha.config import save_config, _PERSISTABLE_FIELDS
+from leetha.config import save_config, _PERSISTABLE_FIELDS, validate_capture_settings
 
 router = APIRouter()
 
@@ -26,6 +26,10 @@ async def put_settings(request: Request):
 
     body = await request.json()
     config = app_instance.config
+    try:
+        validate_capture_settings(body)
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
     for key, value in body.items():
         if key in _PERSISTABLE_FIELDS and hasattr(config, key):
             current = getattr(config, key)
@@ -81,6 +85,10 @@ async def import_settings(request: Request):
 
     body = await request.json()
     config = app_instance.config
+    try:
+        validate_capture_settings(body)
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
     for key, value in body.items():
         if key in _PERSISTABLE_FIELDS and hasattr(config, key):
             current = getattr(config, key)
@@ -104,9 +112,11 @@ async def db_info():
 
     config = app_instance.config
     db_path = config.db_path
+    conn = app_instance.store.connection
+    postgres = getattr(conn, "postgres", False) is True
     db_size = 0
     wal_size = 0
-    if db_path.exists():
+    if not postgres and db_path.exists():
         db_size = db_path.stat().st_size
         wal_path = db_path.with_suffix(".db-wal")
         if wal_path.exists():
@@ -114,7 +124,6 @@ async def db_info():
 
     # Table row counts
     table_counts = {}
-    conn = app_instance.store.connection
     for table in ("hosts", "verdicts", "sightings", "findings", "fingerprint_snapshots", "identities"):
         try:
             cursor = await conn.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
@@ -126,19 +135,16 @@ async def db_info():
     # SQLite page info
     page_count = 0
     page_size = 0
-    try:
-        cursor = await conn.execute("PRAGMA page_count")
-        row = await cursor.fetchone()
-        page_count = row[0] if row else 0
-        cursor = await conn.execute("PRAGMA page_size")
-        row = await cursor.fetchone()
-        page_size = row[0] if row else 0
-    except Exception:
-        pass
+    if postgres:
+        row = await (await conn.execute("SELECT pg_database_size(current_database())")).fetchone()
+        db_size, wal_size = row[0], 0
+    else:
+        page_count = (await (await conn.execute("PRAGMA page_count")).fetchone())[0]
+        page_size = (await (await conn.execute("PRAGMA page_size")).fetchone())[0]
 
     # Last modified time
     last_modified = None
-    if db_path.exists():
+    if not postgres and db_path.exists():
         last_modified = os.path.getmtime(db_path)
 
     try:
@@ -147,7 +153,8 @@ async def db_info():
         device_count = await app_instance.db.get_identity_count()
 
     return {
-        "db_path": str(db_path),
+        "backend": "postgresql" if postgres else "sqlite",
+        "db_path": "PostgreSQL" if postgres else str(db_path),
         "db_size_bytes": db_size,
         "wal_size_bytes": wal_size,
         "device_count": device_count,
@@ -165,6 +172,8 @@ async def db_export(request: Request):
     from fastapi.responses import FileResponse, StreamingResponse
     import io
 
+    if getattr(app_instance.store.connection, "postgres", False) is True:
+        return JSONResponse(status_code=409, content={"error": "Use pg_dump for PostgreSQL backups"})
     fmt = request.query_params.get("format", "sqlite")
     config = app_instance.config
     db_path = config.db_path
@@ -231,6 +240,8 @@ async def run_query(request: Request):
     from leetha.ui.web.app import app_instance
 
     body = await request.json()
+    if getattr(app_instance.store.connection, "postgres", False) is True:
+        return JSONResponse(status_code=409, content={"error": "Use a read-only PostgreSQL account for SQL queries"})
     sql = body.get("sql", "").strip()
 
     # Strict validation
@@ -343,6 +354,7 @@ async def clear_database():
     await conn.execute("DELETE FROM hosts")
     await conn.execute("DELETE FROM findings")
     await conn.execute("DELETE FROM sightings")
+    await conn.execute("DELETE FROM sighting_history")
     await conn.execute("DELETE FROM fingerprint_snapshots")
     await conn.execute("DELETE FROM identities")
     await conn.commit()

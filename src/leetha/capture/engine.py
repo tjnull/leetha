@@ -330,13 +330,16 @@ class PacketCapture:
     def _ingest(self, frame, dev_name: str = "") -> None:
         """Classify the frame, retaining only useful packets for PCAP export."""
 
+        from leetha.capture.packets import frame_interface, frame_time
         result = self._classify(frame)
+        dev_name = frame_interface(frame, dev_name)
+        captured_at = frame_time(frame)
         if result is None:
             # Fallback: extract the source MAC from any Ethernet frame so the
             # device still appears in the inventory even when no parser matches.
             hw = getattr(frame, "src", None)
             if hw and ":" in hw and hw != "00:00:00:00:00:00":
-                if self._unclassified_dedup.seen(hw):
+                if self._unclassified_dedup.seen(dev_name, hw):
                     return
                 from leetha.capture.packets import CapturedPacket
                 result = CapturedPacket(
@@ -345,36 +348,44 @@ class PacketCapture:
                     ip_addr="",
                     fields={"note": "no parser matched"},
                 )
+                result.captured_at = captured_at
                 result.interface = dev_name
-                self._enqueue(result)
+                if not self._enqueue(result):
+                    self._unclassified_dedup.forget(dev_name, hw)
                 self._packet_buffer.append(bytes(frame))
             return
 
-        # Suppress duplicate service banners -- only enqueue the first
-        # banner per server MAC + server port combo.
+        if isinstance(result, list):
+            for observation in result:
+                observation.interface = dev_name
+                observation.captured_at = captured_at
+                self._enqueue(observation)
+            self._packet_buffer.append(bytes(frame))
+            return
+        result.captured_at = captured_at
+        # Only suppress repeats of observations that made it into the queue.
+        dedup = None
         if result.protocol == "service_banner":
-            server_port = result.fields.get("server_port", 0)
-            if self._banner_dedup.seen(result.hw_addr, server_port):
-                return
-
-        # Suppress duplicate ip_observed — only enqueue the first
-        # observation per MAC+dst_port pair. Other protocols always pass.
-        if result.protocol == "ip_observed":
-            dst_port = result.fields.get("dst_port")
-            if self._ip_observed_dedup.seen(result.hw_addr, dst_port):
-                return
+            dedup = self._banner_dedup
+            key = (dev_name, result.hw_addr, result.fields.get("server_port", 0))
+        elif result.protocol == "ip_observed":
+            dedup = self._ip_observed_dedup
+            key = (dev_name, result.hw_addr, result.fields.get("dst_port"))
+        if dedup is not None and dedup.seen(*key):
+            return
 
         # Stamp with originating interface
         result.interface = dev_name
 
-        self._enqueue(result)
+        if not self._enqueue(result) and dedup is not None:
+            dedup.forget(*key)
         self._packet_buffer.append(bytes(frame))
 
     # ------------------------------------------------------------------
     # Classifier -- iterate PARSER_CHAIN for the first match
     # ------------------------------------------------------------------
 
-    def _classify(self, frame) -> CapturedPacket | None:
+    def _classify(self, frame) -> CapturedPacket | list[CapturedPacket] | None:
         """Walk the ordered parser chain and return the first successful parse.
 
         Each parser in PARSER_CHAIN inspects the packet and returns a
@@ -393,14 +404,10 @@ class PacketCapture:
             if outcome is None:
                 continue
 
-            # dns_answer returns a list -- enqueue extras, return the first
             if isinstance(outcome, list):
-                if not outcome:
-                    continue
-                for extra in outcome[1:]:
-                    extra.interface = ""
-                    self._enqueue(extra)
-                return outcome[0]
+                if outcome:
+                    return outcome
+                continue
 
             # AI service enrichment for HTTP on known ports
             if outcome.protocol == "http_useragent":
@@ -446,29 +453,38 @@ class PacketCapture:
     # Async queue helper
     # ------------------------------------------------------------------
 
-    def _enqueue(self, item: CapturedPacket) -> None:
-        """Thread-safe push of a parsed packet into the packet queue.
+    def _enqueue(self, item: CapturedPacket) -> bool:
+        """Return whether the packet entered the processing queue.
 
         Uses stdlib queue.Queue which is inherently thread-safe — no need
         for asyncio event loop bridging. The process thread consumes from
         this queue directly.
         """
         if self._output is None:
-            return
+            return False
+        dns_key = None
         if item.protocol in ("dns", "dns_answer"):
-            if self._dns_dedup.seen(
-                item.hw_addr, item.protocol, item.fields.get("query_name"),
+            dns_key = (
+                item.interface, item.hw_addr, item.protocol, item.fields.get("query_name"),
                 item.fields.get("record_type") or item.fields.get("query_type"),
                 item.fields.get("answer_ip") or item.fields.get("hostname"),
-            ):
-                return
+            )
+            if self._dns_dedup.seen(*dns_key):
+                return False
         # Parsers keep a copy of the full frame for the old decode API, but
         # the live pipeline never reads it. The PCAP ring owns its own copy.
         item.raw = None
         try:
             self._output.put_nowait(item)
-        except Full:
+            return True
+        except (Full, RuntimeError):
             self.dropped_packets += 1
+            stats = getattr(self._output, "stats", None)
+            if stats:
+                stats.count("dropped", interface=item.interface or "unknown")
+            if dns_key is not None:
+                self._dns_dedup.forget(*dns_key)
+            return False
 
 
 # Backward-compatible alias so ``from leetha.capture.engine import CaptureEngine``

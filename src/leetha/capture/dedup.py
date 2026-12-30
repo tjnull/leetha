@@ -57,6 +57,11 @@ class TTLDedup:
             self._store[key] = now
             return False
 
+    def forget(self, *key_parts) -> None:
+        """Allow a repeat when the original observation could not be queued."""
+        with self._lock:
+            self._store.pop(key_parts, None)
+
     # ------------------------------------------------------------------
 
     def __len__(self) -> int:

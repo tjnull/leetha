@@ -8,6 +8,7 @@ WORKDIR /app/frontend
 COPY frontend/package.json frontend/bun.lock* ./
 RUN bun install --frozen-lockfile
 COPY frontend/ ./
+COPY docs/images/ /app/docs/images/
 COPY src/leetha/ui/web/ /app/src/leetha/ui/web/
 RUN bun run build
 
@@ -46,15 +47,16 @@ RUN pip install --no-cache-dir /tmp/*.whl && rm -f /tmp/*.whl
 RUN setcap 'cap_net_raw,cap_net_admin,cap_net_bind_service+eip' /usr/local/bin/python3.11
 
 # Non-root user for safety
-RUN useradd --system --create-home --shell /usr/sbin/nologin appuser \
+# PostgreSQL peer authentication maps UID 999 to the leetha login.
+RUN useradd --system --uid 999 --create-home --shell /usr/sbin/nologin appuser \
     && mkdir -p /home/appuser/.leetha/cache \
     && chown -R appuser:appuser /home/appuser/.leetha
 USER appuser
 ENV HOME=/home/appuser
 
-# Persistent storage — DB, tokens, cache, settings all under ~/.leetha
+# Persistent tokens, encryption keys, cache and settings. PostgreSQL has its own volume.
 VOLUME /home/appuser/.leetha
-ENV LEETHA_DATA_DIR=/home/appuser/.leetha
+ENV LEETHA_DATA_DIR=/home/appuser/.leetha LEETHA_REQUIRE_POSTGRES=1
 
 EXPOSE 443
 

@@ -49,6 +49,7 @@ def read_feed_freshness(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return {
+        "date_basis": "file",
         "last_synced_at": datetime.fromtimestamp(mtime, timezone.utc).isoformat(),
         "entry_count": None,
         "upstream_etag": None,

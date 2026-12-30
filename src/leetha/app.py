@@ -5,10 +5,8 @@ Wires the capture engine, fingerprint engine, evidence aggregation,
 device store, and alert engine into a single processing pipeline.
 UI frontends (web, live CLI) subscribe to real-time events.
 
-When ``config.worker_count > 1`` the pipeline is sharded:
-  CaptureEngine → PacketRouter (MAC hash) → N worker tasks → Pipeline → Store
-When ``config.worker_count == 1`` (default) the original single-loop path
-is used for backward compatibility.
+Optional process workers analyze stateless protocol batches. One ordered
+consumer owns identity state and persists all results.
 """
 
 from __future__ import annotations
@@ -20,7 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from leetha.capture.engine import CaptureEngine
 from leetha.capture.protocols import ParsedPacket
 from leetha.core.pipeline import Pipeline
-from leetha.pipeline import PacketRouter
+from leetha.capture.health import CaptureQueue, CaptureStats
+from leetha.capture.analysis_pool import AnalysisPool
+import time
 from leetha.store.database import Database
 from leetha.store.store import Store
 from leetha.alerts.engine import AlertEngine
@@ -149,10 +149,15 @@ class LeethaApp:
             self.config.interfaces = iface_configs
 
         self.capture_engine = CaptureEngine(interfaces=iface_configs)
-        import queue as _queue_mod
         # Bound backlog during bursts: packet count alone is only an
         # approximation of memory, so keep this well below the old 20k cap.
-        self.packet_queue: _queue_mod.Queue = _queue_mod.Queue(maxsize=4_096)
+        self.capture_stats = CaptureStats()
+        self.packet_queue = CaptureQueue(self.capture_stats)
+        self.capture_engine._output = self.packet_queue  # remote-only operation
+        self.analysis_workers = self.config.worker_count
+        self._stopping = False
+        self.processed_packets = 0
+        self.processing_errors = 0
         self.event_subscribers: list[asyncio.Queue] = []
         try:
             from leetha.notifications import NotificationDispatcher
@@ -173,9 +178,6 @@ class LeethaApp:
         from leetha.capture.remote.server import RemoteSensorManager
         self._remote_sensor_manager = RemoteSensorManager()
 
-        # Sharded pipeline (only when worker_count > 1)
-        self._router: PacketRouter | None = None
-        self._worker_pipelines: list[Pipeline] = []  # per-worker pipeline instances
         self._tasks: list[asyncio.Task] = []
 
     async def start(self):
@@ -189,7 +191,9 @@ class LeethaApp:
         self.config.cache_dir.mkdir(parents=True, exist_ok=True)
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         await self.db.initialize()
-        await self.store.initialize()
+        await self.store.initialize(config=self.config)
+        from leetha.store.connection import apply_page_limit
+        await apply_page_limit(self.db.db, self.config.database_limit_mb)
         # When running under sudo, fix ownership so the real user
         # can access the DB and data files without sudo next time.
         fix_ownership_recursive(self.config.cache_dir)
@@ -211,8 +215,10 @@ class LeethaApp:
             on_gateway_hint=self._on_gateway_hint,
             is_local_mac=self.is_local_device,
             on_new_host=self._on_new_host_discovered,
+            evidence_ttl_hours=self.config.evidence_ttl_hours,
         )
 
+        self._stopping = False
         self._running = True
         self._app_loop = asyncio.get_running_loop()
 
@@ -232,6 +238,8 @@ class LeethaApp:
             )
 
         # Start periodic analysis loop (stale source checks, etc.)
+        from leetha.store.maintenance import maintain_capture
+        self._tasks.append(asyncio.create_task(maintain_capture(self)))
         self._tasks.append(asyncio.create_task(self._analysis_loop()))
 
         # Phase A.4 — presence sweeper: flip devices online/offline and fire
@@ -403,7 +411,6 @@ class LeethaApp:
         """
         import asyncio as _aio
         import queue as _queue_mod
-        import traceback as _tb
 
         try:
             loop = _aio.new_event_loop()
@@ -412,7 +419,8 @@ class LeethaApp:
             from leetha.store.store import Store
             from leetha.core.pipeline import Pipeline
             thread_store = Store(self.config.db_path, batch_sightings=True)
-            loop.run_until_complete(thread_store.initialize())
+            loop.run_until_complete(thread_store.initialize(
+                capture_worker=True, config=self.config, stats=self.capture_stats))
             logger.info("Process thread initialized (db=%s)", self.config.db_path)
         except Exception as e:
             logger.error("Process thread init failed: %s", e, exc_info=True)
@@ -425,7 +433,9 @@ class LeethaApp:
         from leetha.store.database import Database as _LegacyDB
         from leetha.analysis.spoofing import SpoofingDetector as _SD
         thread_legacy_db = _LegacyDB(self.config.db_path)
-        loop.run_until_complete(thread_legacy_db.initialize())
+        loop.run_until_complete(thread_legacy_db.initialize(capture_worker=True))
+        from leetha.store.connection import apply_page_limit
+        loop.run_until_complete(apply_page_limit(thread_legacy_db.db, self.config.database_limit_mb))
         thread_spoof = _SD(thread_legacy_db)
         loop.run_until_complete(thread_spoof.initialize())
 
@@ -433,6 +443,9 @@ class LeethaApp:
             store=thread_store,
             is_local_mac=self.is_local_device,
             lookup=self.pipeline._lookup if self.pipeline else None,
+            evidence_ttl_hours=self.config.evidence_ttl_hours, stats=self.capture_stats,
+            on_dhcp=self._on_dhcp_packet,
+            on_gateway_hint=thread_spoof.learn_gateway,
         )
 
         # Reference to the main event loop for thread-safe event dispatch
@@ -500,10 +513,11 @@ class LeethaApp:
                 self._broadcast_finding_threadsafe(
                     finding, self.event_subscribers, main_loop)
 
-        def _run_device_security(ev_loop, hw_addr, verdict, spoof_det, store, pipeline):
+        def _run_device_security(ev_loop, hw_addr, verdict, spoof_det, store, pipeline, pkt, host, context):
             """Run device spoofing / fingerprint drift checks in process thread."""
             from leetha.store.models import Device, Finding, FindingRule, AlertSeverity, AlertType
-            host = ev_loop.run_until_complete(store.hosts.find_by_addr(hw_addr))
+            if host is None:
+                host = ev_loop.run_until_complete(store.hosts.find_by_addr(hw_addr))
             if not host:
                 return
             device = Device(
@@ -522,14 +536,24 @@ class LeethaApp:
             oui_record = next((e.raw for e in verdict.evidence_chain
                                if e.source == "oui" and not e.raw.get("from")), {})
 
+            prior = context.snapshots if context else None
+
             async def _snap_read(mac, limit=1):
-                return await store.snapshots.get_latest(mac, limit)
+                nonlocal prior
+                if prior is None:
+                    prior = await store.snapshots.get_latest(mac, limit)
+                return prior
             async def _snap_write(hw_addr, **kw):
-                await store.snapshots.add(hw_addr=hw_addr, **kw)
+                await store.snapshots.add(
+                    hw_addr=hw_addr, **kw, model=verdict.model, prior=prior,
+                    os_version=verdict.platform_version, interface=pkt.interface,
+                    observed_at=pkt.captured_at, sources=(ev.source for ev in verdict.evidence_chain),
+                )
 
             alerts = ev_loop.run_until_complete(
                 spoof_det.process_device_update(
                     device, oui_vendor=oui_vendor, oui_record=oui_record,
+                    stored_device_type=context.device_type if context else ...,
                     snapshot_reader=_snap_read,
                     snapshot_writer=_snap_write))
             _MAP = {
@@ -547,27 +571,51 @@ class LeethaApp:
                 self._broadcast_finding_threadsafe(
                     finding, self.event_subscribers, main_loop)
 
-        processed = 0
-        errors = 0
+        from collections import deque
+        pool = AnalysisPool(self.analysis_workers, self.capture_stats)
+        ready = deque()
         try:
-            while self._running:
+            while self._running or ready or not self.packet_queue.empty():
+                if not ready:
+                    try:
+                        ready.extend(pool.take(self.packet_queue, min(0.25, thread_store.sightings.flush_interval)))
+                        if not pool.pool and self.analysis_workers > 1:
+                            self.analysis_workers = 1
+                    except _queue_mod.Empty:
+                        try:
+                            loop.run_until_complete(thread_store.sightings.flush())
+                        except Exception:
+                            logger.warning("Pending sighting flush failed", exc_info=True)
+                        continue
+                pkt, analysis = ready.popleft()
                 try:
-                    pkt = self.packet_queue.get(timeout=0.25)
-                except _queue_mod.Empty:
-                    loop.run_until_complete(thread_store.sightings.flush())
-                    continue
-                except Exception:
-                    continue
+                    context = None
+                    if getattr(thread_store.connection, "postgres", False):
+                        while True:
+                            try:
+                                context = loop.run_until_complete(thread_store.capture_context(pkt.hw_addr))
+                                break
+                            except Exception:
+                                if not thread_store.connection.raw.closed or not self._running:
+                                    raise
+                                # Hold the current observation during a server outage.
+                                # Backpressure and losses stay visible at queue admission.
+                                self.capture_stats.count("write_errors")
+                                time.sleep(0.5)
+                    result = loop.run_until_complete(thread_pipeline.process(pkt, analyzed=analysis, context=context))
+                    self.processed_packets += 1
+                    self.capture_stats.count("processed", interface=pkt.interface or "unknown",
+                                             latency=(time.monotonic() - pkt.queued_at) * 1000)
 
-                try:
-                    loop.run_until_complete(thread_pipeline.process(pkt))
-                    processed += 1
+                    if pkt.historical:
+                        continue
 
                     # Fetch verdict for WS event and security checks
-                    verdict = None
+                    host, verdict = result or (None, None)
                     try:
-                        verdict = loop.run_until_complete(
-                            thread_store.verdicts.find_by_addr(pkt.hw_addr))
+                        if verdict is None:
+                            verdict = loop.run_until_complete(
+                                thread_store.verdicts.find_by_addr(pkt.hw_addr))
                         _push_event(pkt, verdict)
                     except Exception:
                         _push_event(pkt)
@@ -586,35 +634,30 @@ class LeethaApp:
                         try:
                             _run_device_security(
                                 loop, pkt.hw_addr, verdict,
-                                thread_spoof, thread_store, thread_pipeline)
+                                thread_spoof, thread_store, thread_pipeline, pkt, host, context)
                         except Exception:
                             logger.debug("Thread spoofing check failed", exc_info=True)
 
-                    # Gateway learning from DHCP/RA
-                    if pkt.protocol == "dhcpv4":
-                        raw_opts = pkt.fields.get("raw_options", {})
-                        msg_type = raw_opts.get("message-type")
-                        if msg_type in (2, 5) and pkt.ip_addr:
-                            try:
-                                loop.run_until_complete(
-                                    thread_spoof.learn_gateway(
-                                        pkt.hw_addr, pkt.ip_addr, "dhcp_server",
-                                        pkt.interface or ""))
-                            except Exception:
-                                pass
                 except Exception:
-                    errors += 1
+                    self.processing_errors += 1
+                    errors = self.processing_errors
                     if errors <= 5 or errors % 100 == 0:
                         logger.warning("Process thread error #%d", errors, exc_info=True)
+                finally:
+                    self.packet_queue.task_done()
         except Exception:
             logger.error("Process thread crashed", exc_info=True)
         finally:
-            try:
-                loop.run_until_complete(thread_store.close())
-                loop.run_until_complete(thread_legacy_db.close())
-                loop.close()
-            except Exception:
-                pass
+            pool.close()
+            for db in (thread_store, thread_legacy_db):
+                try:
+                    loop.run_until_complete(db.close())
+                except Exception:
+                    logger.exception("Failed to close capture database")
+                    if db is thread_store:
+                        self.capture_stats.count("storage_drops", self.capture_stats.pending)
+                        self.capture_stats.pending = 0
+            loop.close()
 
     async def _watchdog(self):
         """Monitor the process thread and restart it if it dies.
@@ -630,17 +673,16 @@ class LeethaApp:
                 await asyncio.sleep(10)
                 thread = getattr(self, "_drain_thread", None)
                 if thread is None or not thread.is_alive():
-                    with open("/tmp/leetha_watchdog.txt", "a") as f:
-                        import datetime as _dt
-                        f.write(f"{_dt.datetime.now().isoformat()} Process thread DEAD, restarting\n")
+                    if not self._running or self._stopping:
+                        return
+                    self.capture_stats.count("worker_restarts")
+                    logger.warning("Restarting capture worker")
                     import threading
                     self._drain_thread = threading.Thread(
                         target=self._process_thread, daemon=True,
                         name="process-thread")
                     self._drain_thread.start()
-                    with open("/tmp/leetha_watchdog.txt", "a") as f:
-                        import datetime as _dt
-                        f.write(f"{_dt.datetime.now().isoformat()} Process thread RESTARTED\n")
+
         except asyncio.CancelledError:
             return
 
@@ -716,11 +758,20 @@ class LeethaApp:
         return mac.upper() in self._local_macs
 
     async def stop(self):
-        """Stop capture and close DB. Designed for immediate shutdown."""
+        """Close admission and bound the drain so an unavailable disk cannot hang exit."""
+        if self._stopping:
+            return
+        self._stopping = True
+        self.packet_queue.close()
         self._running = False
-
-        # 1. Stop capture threads first (signals halt flags)
         self.capture_engine.stop()
+        thread = getattr(self, "_drain_thread", None)
+        if thread:
+            await asyncio.to_thread(thread.join, 1.5)
+            if thread.is_alive() or self.packet_queue.unfinished_tasks:
+                remaining = self.packet_queue.unfinished_tasks
+                self.capture_stats.count("shutdown_pending", remaining)
+                logger.warning("Drain deadline reached with %d packets outstanding", remaining)
 
         # 2. Cancel all async tasks immediately
         for task in self._tasks:
@@ -907,34 +958,22 @@ class LeethaApp:
                     device_count = await self.store.hosts.count()
                     alert_count = await self.store.findings.count_active()
                     threshold = datetime.now(timezone.utc) - timedelta(minutes=5)
-                    all_hosts = await self.store.hosts.find_all()
-                    def _aware(dt):
-                        return dt.replace(tzinfo=timezone.utc) if dt and dt.tzinfo is None else dt
-                    online = sum(1 for h in all_hosts if h.last_active and _aware(h.last_active) >= threshold)
+                    cursor = await self.store.connection.execute(
+                        "SELECT COUNT(*) FROM hosts WHERE last_active >= ?", (threshold.isoformat(),))
+                    online = (await cursor.fetchone())[0]
                     capture_count = len(self.capture_engine.interfaces)
-                    await update_metrics(device_count, online, alert_count, capture_count, 0)
+                    await update_metrics(device_count, online, alert_count, capture_count, self.processed_packets)
                 except Exception:
                     logger.debug("Metrics update failed", exc_info=True)
 
                 # WAL checkpoint every 5 minutes (cycle 10 × 30s) to prevent
                 # unbounded WAL growth when the process thread writes continuously.
-                if cycle % 10 == 0:
+                if cycle % 10 == 0 and not getattr(self.store.connection, "postgres", False):
                     try:
                         await self.store.connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
                     except Exception:
                         logger.debug("WAL checkpoint failed", exc_info=True)
 
-                # Prune old sightings every 10 minutes (cycle 20 × 30s)
-                if cycle % 20 == 0:
-                    try:
-                        await self._prune_sightings()
-                    except Exception:
-                        logger.debug("Sightings pruning failed", exc_info=True)
-                    # Prune old fingerprint snapshots
-                    try:
-                        await self.store.snapshots.prune(max_per_mac=50)
-                    except Exception:
-                        logger.debug("Snapshot pruning failed", exc_info=True)
         except asyncio.CancelledError:
             return
 
@@ -1045,21 +1084,6 @@ class LeethaApp:
             await self.store.findings.add(finding)
             self._broadcast_finding(finding)
 
-    async def _prune_sightings(self, retention_days: int = 7):
-        """Delete sightings older than retention_days to prevent DB bloat."""
-        try:
-            cursor = await self.store.connection.execute(
-                "DELETE FROM sightings WHERE timestamp < datetime('now', ?)",
-                (f"-{retention_days} days",),
-            )
-            await self.store.connection.commit()
-            if cursor.rowcount > 0:
-                logger.info("Pruned %d sightings older than %d days",
-                           cursor.rowcount, retention_days)
-                await self.store.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except Exception:
-            logger.debug("Sighting prune failed", exc_info=True)
-
     def _handle_dhcp_anomalies(self, future, loop):
         """Process DHCP anomaly results from background thread."""
         try:
@@ -1126,37 +1150,6 @@ class LeethaApp:
             record_finding(rule, sev)
         except Exception:
             pass
-
-    # Sharded pipeline (worker_count > 1)
-
-    async def _dispatch_loop(self):
-        """Read from main queue and route packets to worker shards."""
-        assert self._router is not None
-        try:
-            while self._running:
-                try:
-                    packet = await asyncio.wait_for(self.packet_queue.get(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    continue
-                self._router.route(packet)
-        except asyncio.CancelledError:
-            return
-
-    async def _worker_loop(self, shard_id: int, queue):
-        """Process packets from a shard queue using per-worker Pipeline."""
-        worker_pipeline = self._worker_pipelines[shard_id]
-        try:
-            while self._running:
-                try:
-                    packet = await asyncio.wait_for(queue.get(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    continue
-                try:
-                    await worker_pipeline.process(packet)
-                except Exception:
-                    logger.debug("Worker %d pipeline failed", shard_id, exc_info=True)
-        except asyncio.CancelledError:
-            return
 
     async def _restore_admin_token(self):
         """Ensure an admin token always exists — restore from file or generate new."""
@@ -1373,7 +1366,7 @@ class LeethaApp:
         """Submit DHCP options for anomaly analysis."""
         raw_opts = packet.fields.get("raw_options")
         if raw_opts:
-            loop = asyncio.get_running_loop()
+            loop = getattr(self, "_app_loop", None) or asyncio.get_running_loop()
             future = self._analysis_executor.submit(
                 analyze_dhcp_options,
                 raw_opts,

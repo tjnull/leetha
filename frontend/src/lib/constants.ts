@@ -16,6 +16,7 @@ export const DEVICE_TYPE_COLORS: Record<string, string> = {
   // Compute
   server: "#34d399",
   hypervisor: "#34d399",
+  virtual_machine: "#a78bfa",
   container: "#34d399",
   container_host: "#34d399",
   kubernetes_node: "#34d399",
@@ -49,6 +50,7 @@ export const DEVICE_TYPE_COLORS: Record<string, string> = {
   nas: "#34d399",
   // IoT / Smart Home
   iot: "#67e8f9",
+  iot_device: "#67e8f9",
   smart_home: "#67e8f9",
   thermostat: "#67e8f9",
   doorbell: "#fcd34d",

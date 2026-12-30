@@ -158,7 +158,7 @@ class FindingRepository:
         async with self._mu:
             sql = """
             DELETE FROM findings WHERE resolved = 1
-            AND timestamp < datetime('now', ?)
+            AND timestamp < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', ?)
             """
             cursor = await self._conn.execute(sql, (f'-{max_age_days} days',))
             await self._conn.commit()

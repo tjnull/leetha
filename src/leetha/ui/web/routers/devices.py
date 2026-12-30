@@ -657,8 +657,19 @@ async def get_device_detail(mac: str):
     dev_row = await app_instance.db.get_device(mac)
     _merge_custom_props(device, dev_row)
     evidence = device.get("raw_evidence", {})
-
+    from leetha.evidence.engine import VerdictEngine
+    history = await app_instance.store.snapshots.get_latest(mac, 50)
+    for change in history:
+        change["sources"] = json.loads(change.get("sources") or "[]")
+    cursor = await app_instance.store.connection.execute(
+        "SELECT interface, MAX(timestamp) AS last_seen, COUNT(*) AS sightings "
+        "FROM sightings WHERE hw_addr = ? GROUP BY interface ORDER BY last_seen DESC LIMIT 32",
+        (mac,),
+    )
     return {
+        "interfaces": [dict(row) for row in await cursor.fetchall()],
+        "changes": history,
+        "explanation": VerdictEngine().explain(verdict) if verdict else {},
         "device": device,
         "evidence": evidence,
     }
@@ -844,7 +855,7 @@ async def get_device_activity(mac: str):
         conn = app_instance.store.connection
         cursor = await conn.execute(
             "SELECT strftime('%H', timestamp) as hour, COUNT(*) as cnt "
-            "FROM sightings WHERE hw_addr = ? AND timestamp > datetime('now', '-24 hours') "
+            "FROM sightings WHERE hw_addr = ? AND timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') "
             "GROUP BY hour ORDER BY hour",
             (mac,))
         rows = await cursor.fetchall()

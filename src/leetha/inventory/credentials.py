@@ -1,7 +1,7 @@
 """Phase A.3 — AES-GCM credential store with env-var override.
 
 Design:
-- Secrets are stored in ``<data_dir>/secrets.db`` (sqlite, one row per importer).
+- Secrets use PostgreSQL or a local secrets.db in standalone SQLite mode.
 - A single 256-bit master key lives at ``<data_dir>/secrets.key`` (chmod 600).
 - Ciphertext is ``nonce (12 bytes) || ciphertext || tag (16 bytes)``.
 - Callers can override any secret at read time via ``LEETHA_<NAME>_SECRET``
@@ -20,6 +20,7 @@ import sqlite3
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from leetha.store.pg_connection import open_pg, primary_dsn
 
 
 _KEY_FILENAME = "secrets.key"
@@ -54,7 +55,19 @@ def _load_or_create_key(data_dir: Path) -> bytes:
     return key
 
 
-def _connect(data_dir: Path) -> sqlite3.Connection:
+def _connect(data_dir: Path):
+    if dsn := primary_dsn(data_dir / "leetha.db"):
+        return open_pg(dsn)
+    return _sqlite(data_dir)
+
+
+def _execute(conn, statement, params):
+    if isinstance(conn, sqlite3.Connection):
+        return conn.execute(statement, params)
+    return conn.execute(statement.replace("?", "%s"), params)
+
+
+def _sqlite(data_dir: Path) -> sqlite3.Connection:
     data_dir.mkdir(parents=True, exist_ok=True)
     db_path = data_dir / _DB_FILENAME
     conn = sqlite3.connect(str(db_path))
@@ -77,7 +90,8 @@ def store_secret(name: str, plaintext: str, *, data_dir: Path | str | None = Non
     blob = nonce + ciphertext
     conn = _connect(d)
     try:
-        conn.execute(
+        _execute(
+            conn,
             "INSERT INTO secrets (name, blob) VALUES (?, ?) "
             "ON CONFLICT(name) DO UPDATE SET blob = excluded.blob",
             (name, blob),
@@ -97,12 +111,12 @@ def get_secret(name: str, *, data_dir: Path | str | None = None) -> str | None:
     d = _resolve_dir(data_dir)
     key_path = d / _KEY_FILENAME
     db_path = d / _DB_FILENAME
-    if not key_path.exists() or not db_path.exists():
+    if not key_path.exists() or not (primary_dsn(d / "leetha.db") or db_path.exists()):
         return None
     key = key_path.read_bytes()
     conn = _connect(d)
     try:
-        cur = conn.execute("SELECT blob FROM secrets WHERE name = ?", (name,))
+        cur = _execute(conn, "SELECT blob FROM secrets WHERE name = ?", (name,))
         row = cur.fetchone()
     finally:
         conn.close()
@@ -122,11 +136,11 @@ def get_secret(name: str, *, data_dir: Path | str | None = None) -> str | None:
 def delete_secret(name: str, *, data_dir: Path | str | None = None) -> None:
     d = _resolve_dir(data_dir)
     db_path = d / _DB_FILENAME
-    if not db_path.exists():
+    if not (primary_dsn(d / "leetha.db") or db_path.exists()):
         return
     conn = _connect(d)
     try:
-        conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+        _execute(conn, "DELETE FROM secrets WHERE name = ?", (name,))
         conn.commit()
     finally:
         conn.close()

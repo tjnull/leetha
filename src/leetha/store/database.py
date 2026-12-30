@@ -1,4 +1,4 @@
-"""Leetha persistence layer -- async SQLite storage backend.
+"""Leetha persistence layer for SQLite and PostgreSQL.
 
 Provides the Database class that manages all SQL operations for hosts,
 sightings, findings, identities, probe targets, trusted bindings,
@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import aiosqlite
+
+from leetha.store.connection import Connection, connect
 
 logger = logging.getLogger(__name__)
 
@@ -390,16 +392,15 @@ def _marshal_identity(rec: aiosqlite.Row) -> DeviceIdentity:
 
 
 class Database:
-    """Async SQLite storage backend for Leetha.
+    """Legacy device, authorization, and alert storage.
 
-    Wraps a single ``aiosqlite`` connection with WAL journaling, a
-    cooperative write-lock for transaction isolation, and convenience
-    methods for every entity the application needs.
+    Uses the same backend as the capture repositories and coordinates
+    explicit transactions through a cooperative write lock.
     """
 
     def __init__(self, db_path: Path) -> None:
         self._path = db_path
-        self._conn: aiosqlite.Connection | None = None
+        self._conn: Connection | None = None
         from leetha.store.write_lock import write_lock_for
         self._mu = write_lock_for(db_path)
         # MACs already in the devices table. Loaded lazily on first device
@@ -412,18 +413,18 @@ class Database:
     # Lifecycle
     # ------------------------------------------------------------------
 
-    async def initialize(self) -> None:
+    async def initialize(self, *, schema_connection=None, capture_worker: bool = False) -> None:
         """Open the database, create tables, apply migrations, build indexes."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = await aiosqlite.connect(str(self._path), isolation_level=None)
-        self._conn.row_factory = aiosqlite.Row
+        self._conn = schema_connection or await connect(str(self._path), capture_worker=capture_worker)
 
         await self._conn.executescript(_ALL_TABLES)
 
         # Performance pragmas
-        await self._conn.execute("PRAGMA journal_mode=WAL")
-        await self._conn.execute("PRAGMA synchronous=NORMAL")
-        await self._conn.execute("PRAGMA busy_timeout=30000")
+        if not getattr(self._conn, "postgres", False):
+            await self._conn.execute("PRAGMA journal_mode=WAL")
+            await self._conn.execute("PRAGMA synchronous=NORMAL")
+            await self._conn.execute("PRAGMA busy_timeout=30000")
 
         # Schema migrations MUST run before index creation — migrations
         # add columns (interface, network, identity_id) that indexes reference.
@@ -437,7 +438,7 @@ class Database:
             "SELECT 1 FROM leetha_migrations WHERE name = 'randomized_devices_v1'"
         ) as cur:
             done = await cur.fetchone()
-        if not done:
+        if not done and schema_connection is None:
             from leetha.fingerprint.mac_intel import is_randomized_mac
             async with self._conn.execute(
                 "SELECT mac FROM devices WHERE is_randomized_mac = 0"
@@ -491,6 +492,9 @@ class Database:
         ):
             await self._conn.execute(idx_sql)
 
+        if schema_connection is not None:
+            return
+
         # Backfill identities for pre-migration rows
         await self.backfill_identities()
         await self._clean_dirty_hostnames()
@@ -500,6 +504,9 @@ class Database:
         # first_capture_at means "when this sensor started watching" instead of
         # "whenever something first asked".
         await self.get_sensor_state()
+
+        if getattr(self._conn, "postgres", False):
+            return
 
         # Fix DB file ownership when running under sudo
         from leetha.platform import fix_ownership
@@ -626,7 +633,7 @@ class Database:
             self._conn = None
 
     @property
-    def db(self) -> aiosqlite.Connection:
+    def db(self) -> Connection:
         """Raw connection handle for callers that need direct SQL access."""
         if self._conn is None:
             raise RuntimeError("Database has not been initialized yet")
@@ -645,7 +652,7 @@ class Database:
             try:
                 yield
                 await self._conn.commit()
-            except Exception:
+            except BaseException:
                 await self._conn.rollback()
                 raise
 
@@ -870,7 +877,7 @@ ON CONFLICT(mac) DO UPDATE SET
             return existing  # no-op, no history row
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        async with self._mu:
+        async with self.transaction():
             if new_state == "unapproved":
                 await self._conn.execute(
                     "UPDATE devices SET authorization = ?, authorized_at = NULL, "
@@ -889,7 +896,6 @@ ON CONFLICT(mac) DO UPDATE SET
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (mac, previous, new_state, actor, reason, now_iso),
             )
-            await self._conn.commit()
         return await self.get_device(mac)
 
     async def approve_device(self, mac: str, *, actor: str, reason: str | None = None) -> Device | None:
@@ -2217,5 +2223,7 @@ ON CONFLICT(mac) DO UPDATE SET
         assert self._conn is not None
         async with self._mu:
             await self._conn.execute("DELETE FROM observations")
+            await self._conn.execute("DELETE FROM authorization_history")
+            await self._conn.execute("DELETE FROM alerts")
             await self._conn.execute("DELETE FROM devices")
             await self._conn.commit()

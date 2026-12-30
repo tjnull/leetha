@@ -97,29 +97,26 @@ class PresenceSweeper:
         """
         assert self._db._conn is not None
         now = self._now_fn()
-        async with self._db._conn.execute(
-            """
-            SELECT COALESCE(h.hw_addr, d.mac) AS mac,
-                   COALESCE(h.last_active, d.last_seen) AS effective_last_seen,
-                   COALESCE(d.is_online, 1) AS is_online,
-                   d.offline_since AS offline_since,
-                   COALESCE(d.presence_threshold_seconds, 300) AS threshold,
-                   d.criticality AS criticality,
-                   d.device_type AS device_type,
-                   COALESCE(h.mac_randomized, d.is_randomized_mac, 0) AS mac_randomized,
-                   (d.mac IS NULL) AS missing_device_row
-            FROM hosts h
-            FULL OUTER JOIN devices d ON h.hw_addr = d.mac
-            """
-        ) as cur:
-            rows = await cur.fetchall()
-
-        # SQLite doesn't support FULL OUTER JOIN until 3.39. Fall back to a
-        # UNION of two LEFT JOINs when that query fails at driver time. The
-        # try/except in ``run()`` catches genuine errors; here we just make
-        # the sweep resilient on older SQLite builds.
-        if not rows:
+        import sqlite3
+        if sqlite3.sqlite_version_info < (3, 39) and not getattr(self._db._conn, "postgres", False):
             rows = await self._sweep_rows_via_union()
+        else:
+            async with self._db._conn.execute(
+                """
+                SELECT COALESCE(h.hw_addr, d.mac) AS mac,
+                       COALESCE(h.last_active, d.last_seen) AS effective_last_seen,
+                       COALESCE(d.is_online, 1) AS is_online,
+                       d.offline_since AS offline_since,
+                       COALESCE(d.presence_threshold_seconds, 300) AS threshold,
+                       d.criticality AS criticality,
+                       d.device_type AS device_type,
+                       COALESCE(h.mac_randomized, d.is_randomized_mac, 0) AS mac_randomized,
+                       (d.mac IS NULL) AS missing_device_row
+                FROM hosts h
+                FULL OUTER JOIN devices d ON h.hw_addr = d.mac
+                """
+            ) as cur:
+                rows = await cur.fetchall()
 
         transitions: list[PresenceTransition] = []
         for row in rows:
@@ -203,7 +200,7 @@ class PresenceSweeper:
                    d.criticality,
                    d.device_type AS device_type,
                    COALESCE(h.mac_randomized, d.is_randomized_mac, 0) AS mac_randomized,
-                   0 AS missing_device_row
+                   FALSE AS missing_device_row
             FROM devices d LEFT JOIN hosts h ON h.hw_addr = d.mac
             WHERE h.hw_addr IS NULL
             """

@@ -19,6 +19,7 @@ from leetha.fingerprint.lookup import FingerprintLookup
 from leetha.fingerprint.oui import is_current_assignment
 from leetha.processors.registry import get_processor, get_all_processors
 from leetha.rules.registry import get_all_rules
+from leetha.rules.drift import IdentityShiftRule
 from leetha.store.models import Host, Sighting
 
 import ipaddress as _ipaddress
@@ -61,8 +62,10 @@ class Pipeline:
 
     def __init__(self, store, verdict_engine: VerdictEngine | None = None,
                  on_verdict=None, on_arp=None, on_dhcp=None, on_gateway_hint=None,
-                 is_local_mac=None, on_new_host=None, lookup=None):
+                 is_local_mac=None, on_new_host=None, lookup=None, evidence_ttl_hours=168, stats=None):
         self.store = store
+        self._stats = stats
+        self._ttl_seconds = evidence_ttl_hours * 3600
         self.verdict_engine = verdict_engine or VerdictEngine()
         self._on_verdict = on_verdict          # async(hw_addr, verdict, packet)
         self._on_arp = on_arp                  # async(packet)
@@ -238,7 +241,7 @@ class Pipeline:
                 return True
         return False
 
-    async def process(self, packet: CapturedPacket) -> None:
+    async def process(self, packet: CapturedPacket, *, analyzed=None, context=None) -> tuple[Host, Verdict | None] | None:
         """Process a single captured packet through the full pipeline."""
         # Reject packets with invalid MAC addresses (e.g. TUN interfaces
         # where scapy returns the IP as packet.src instead of a MAC)
@@ -246,6 +249,74 @@ class Pipeline:
             return
 
         protocol = packet.protocol
+        observed = getattr(packet, "captured_at", None) or datetime.now(timezone.utc)
+        observed = observed.replace(tzinfo=timezone.utc) if observed.tzinfo is None else observed.astimezone(timezone.utc)
+        # A remote clock cannot pin an identity or presence in the future.
+        observed = min(observed, datetime.now(timezone.utc))
+        packet.captured_at = observed
+        try:
+            existing_host = context.host if context else await self.store.hosts.find_by_addr(packet.hw_addr)
+        except Exception:
+            existing_host = None
+            logger.debug("Host lookup failed", exc_info=True)
+
+        # Normalize bytes before either the historical or live write path.
+        def sanitize(obj):
+            if isinstance(obj, bytes):
+                return obj.decode("utf-8", errors="replace")
+            if isinstance(obj, dict):
+                return {k: sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [sanitize(v) for v in obj]
+            return obj
+        packet.fields = sanitize(packet.fields)
+
+        # Historical imports must not retrain live gateway or identity state.
+        if (existing_host and (packet.interface or "").startswith("pcap:")
+                and existing_host.last_active.timestamp() > observed.timestamp()):
+            packet.historical = True
+            await self.store.sightings.record(Sighting(
+                hw_addr=packet.hw_addr, source=protocol, payload=packet.fields,
+                analysis={"historical": True}, interface=packet.interface,
+                network=packet.network, timestamp=observed,
+            ))
+            if existing_host.discovered_at.timestamp() > observed.timestamp():
+                existing_host.discovered_at = observed
+                await self.store.hosts.upsert(existing_host)
+            return
+
+        # Recover bounded evidence after a restart or LRU eviction before
+        # applying the same expiry policy as for warm devices.
+        if isinstance(existing_host, Host) and packet.hw_addr not in self._last_seen and (
+                packet.hw_addr not in self._evidence_buffer):
+            try:
+                saved = await self.store.verdicts.find_by_addr(packet.hw_addr)
+                if saved and saved.evidence_chain:
+                    self._evidence_buffer[packet.hw_addr] = list(saved.evidence_chain)
+            except Exception:
+                logger.debug("Cannot reload verdict for %s", packet.hw_addr, exc_info=True)
+        prior = self._evidence_buffer.get(packet.hw_addr, [])
+        expired = False
+        if prior:
+            fresh = [ev for ev in prior if ev.source == "oui" or
+                     observed.timestamp() - ev.observed_at.timestamp() <= self._ttl_seconds]
+            if len(fresh) < len(prior):
+                self._evidence_buffer[packet.hw_addr] = fresh
+                self._lookup_done.pop(packet.hw_addr, None)
+                expired = True
+            if packet.hw_addr not in self._last_seen or expired:
+                router_ips = {ev.raw["ip"] for ev in fresh if ev.raw and ev.raw.get("ip")
+                              and (ev.source == "dhcp_server" or
+                                   ev.raw.get("icmpv6_type") == "router_advertisement")}
+                if router_ips:
+                    self._gateway_macs.add(packet.hw_addr)
+                    self._observed_gateways.add(packet.hw_addr)
+                    self._gateway_ips[packet.hw_addr].update(router_ips)
+                elif packet.hw_addr in self._observed_gateways:
+                    self._observed_gateways.discard(packet.hw_addr)
+                    self._gateway_ips.pop(packet.hw_addr, None)
+                    self._gateway_macs.discard(packet.hw_addr)
+                    self._oui_checked.discard(packet.hw_addr)
 
         # Side effects: fire before main processing
         if packet.protocol == "arp" and self._on_arp:
@@ -277,7 +348,7 @@ class Pipeline:
                 if newly_gateway:
                     self._scrub_infra_mdns(packet.hw_addr)
                 self._evidence_buffer[packet.hw_addr].append(Evidence(
-                    source="dhcp_server", method="observed",
+                    source="dhcp_server", method="observed", observed_at=observed,
                     certainty=0.95, category="router",
                     raw={"dhcp_message_type": msg_type, "ip": packet.ip_addr},
                 ))
@@ -297,7 +368,7 @@ class Pipeline:
                 if newly_gateway:
                     self._scrub_infra_mdns(packet.hw_addr)
                 self._evidence_buffer[packet.hw_addr].append(Evidence(
-                    source="icmpv6", method="observed",
+                    source="icmpv6", method="observed", observed_at=observed,
                     certainty=0.95, category="router",
                     raw={"icmpv6_type": "router_advertisement", "ip": packet.ip_addr},
                 ))
@@ -315,7 +386,9 @@ class Pipeline:
         # the devices list, even when the processor is missing or crashes.
         evidence_list = []
         processor = self._processor_instances.get(protocol)
-        if processor is None:
+        if analyzed is not None:
+            evidence_list = analyzed
+        elif processor is None:
             logger.debug("No processor for protocol: %s", protocol)
         else:
             try:
@@ -324,18 +397,6 @@ class Pipeline:
                 logger.debug("Processor failed for %s", protocol, exc_info=True)
 
         hw_addr = packet.hw_addr
-
-        # Sanitize packet fields: scapy can produce bytes objects (e.g.
-        # mDNS SRV target) that crash JSON serialization downstream.
-        def _sanitize_fields(obj):
-            if isinstance(obj, bytes):
-                return obj.decode("utf-8", errors="replace")
-            if isinstance(obj, dict):
-                return {k: _sanitize_fields(v) for k, v in obj.items()}
-            if isinstance(obj, (list, tuple)):
-                return [_sanitize_fields(v) for v in obj]
-            return obj
-        packet.fields = _sanitize_fields(packet.fields)
 
         # Track last-seen for LRU eviction and periodically clean up
         import time as _time
@@ -407,7 +468,9 @@ class Pipeline:
 
         if forwarded_identity:
             evidence_list = []
-        evidence_list.extend(mac_evidence)
+        evidence_list = mac_evidence + evidence_list
+        for item in evidence_list:
+            item.observed_at = observed
 
         # Cross-validate: mDNS traffic is unreliable for source attribution
         # because routers/gateways/APs forward multicast, rewriting the
@@ -487,9 +550,11 @@ class Pipeline:
                 source=protocol,
                 payload=packet.fields,
                 analysis={"evidence_count": len(evidence_list)},
+                src_ip=packet.ip_addr if not forwarded_identity else None,
                 certainty=max((e.certainty for e in evidence_list), default=0.0),
                 interface=packet.interface,
                 network=packet.network,
+                timestamp=observed,
             )
             await self.store.sightings.record(sighting)
         except Exception:
@@ -519,6 +584,8 @@ class Pipeline:
         # Also: once a gateway has an IP, don't overwrite with a different
         # subnet (routers have IPs on multiple VLANs — keep the first one).
         _TRUSTED_IP_PROTOCOLS = ("arp", "dhcpv4", "dhcpv6", "icmpv6")
+        if ip_v6 and hw_addr in self._gateway_macs and protocol not in _TRUSTED_IP_PROTOCOLS:
+            ip_v6 = None
         if ip_v4 and hw_addr in self._gateway_macs:
             if protocol not in _TRUSTED_IP_PROTOCOLS:
                 ip_v4 = None  # don't overwrite gateway IP with forwarded traffic
@@ -526,7 +593,7 @@ class Pipeline:
                 # Even for trusted protocols, don't overwrite an existing
                 # gateway IP with a different subnet's IP
                 try:
-                    existing = await self.store.hosts.find_by_addr(hw_addr)
+                    existing = existing_host
                     if existing and existing.ip_addr and existing.ip_addr != ip_v4:
                         ip_v4 = None  # keep existing gateway IP
                 except Exception:
@@ -537,7 +604,7 @@ class Pipeline:
         # from Cloudflare 162.x.x.x). Keep the device's real LAN address.
         if ip_v4 and not _is_private_ip(ip_v4):
             try:
-                existing = await self.store.hosts.find_by_addr(hw_addr)
+                existing = existing_host
                 if existing and existing.ip_addr and _is_private_ip(existing.ip_addr):
                     ip_v4 = None  # keep existing private IP
             except Exception:
@@ -546,7 +613,7 @@ class Pipeline:
         # Guard IPv6 against public overwrite too
         if ip_v6 and not _is_private_ip(ip_v6):
             try:
-                existing = await self.store.hosts.find_by_addr(hw_addr)
+                existing = existing_host
                 if existing and existing.ip_v6 and _is_private_ip(existing.ip_v6):
                     ip_v6 = existing.ip_v6
             except Exception:
@@ -567,16 +634,8 @@ class Pipeline:
                     and not is_randomized_mac(client_id)):
                 real_mac = client_id
 
-        # Preserve existing disposition so we don't reset "known" back to "new"
-        # Auto-tag local device MACs as "self"
-        is_new_host = False
-        try:
-            existing_host = await self.store.hosts.find_by_addr(hw_addr)
-            disposition = existing_host.disposition if existing_host else "new"
-            is_new_host = existing_host is None
-        except Exception:
-            disposition = "new"
-            is_new_host = True
+        disposition = existing_host.disposition if existing_host else "new"
+        is_new_host = existing_host is None
         if disposition != "self" and self._is_local_mac and self._is_local_mac(hw_addr):
             disposition = "self"
 
@@ -584,14 +643,30 @@ class Pipeline:
             hw_addr=hw_addr,
             ip_addr=ip_v4,
             ip_v6=ip_v6,
-            last_active=datetime.now(timezone.utc),
+            discovered_at=existing_host.discovered_at if existing_host else observed,
+            last_active=observed,
             mac_randomized=mac_random,
-            real_hw_addr=real_mac,
+            real_hw_addr=real_mac or (existing_host.real_hw_addr if existing_host else None),
             disposition=disposition,
+            identity_id=existing_host.identity_id if existing_host else None,
+        )
+        # Avoid issuing a no-op upsert for every packet. Keep the repository's
+        # 30 second presence resolution while persisting changed bindings at once.
+        unchanged = (
+            isinstance(existing_host, Host)
+            and 0 <= observed.timestamp() - existing_host.last_active.timestamp() < 30
+            and (not ip_v4 or ip_v4 == existing_host.ip_addr)
+            and (not ip_v6 or ip_v6 == existing_host.ip_v6)
+            and existing_host.disposition == host.disposition
+            and existing_host.mac_randomized == host.mac_randomized
+            and existing_host.real_hw_addr == host.real_hw_addr
         )
         try:
-            await self.store.hosts.upsert(host)
+            if not unchanged:
+                await self.store.hosts.upsert(host)
         except Exception:
+            if self._stats:
+                self._stats.count("write_errors")
             logger.debug("Host upsert failed for %s", hw_addr, exc_info=True)
 
         # Notify subscribers immediately when a new device is first discovered
@@ -602,8 +677,8 @@ class Pipeline:
             except Exception:
                 logger.debug("New host callback failed for %s", hw_addr, exc_info=True)
 
-        if not evidence_list and not removed_oui:
-            return
+        if not evidence_list and not removed_oui and not expired:
+            return host, None
 
         # 5. Accumulate evidence and compute verdict
         self._evidence_buffer[hw_addr].extend(evidence_list)
@@ -614,6 +689,10 @@ class Pipeline:
         # 6. Evaluate finding rules BEFORE storing verdict
         #    so identity_shift can compare old vs new verdict
         for rule in self._rule_instances:
+            if context and isinstance(rule, IdentityShiftRule) and context.prior_labels == (
+                    verdict.category, verdict.vendor, verdict.platform, verdict.platform_version):
+                # None of the four fields monitored by this rule changed.
+                continue
             try:
                 finding = await rule.evaluate(host, verdict, self.store)
                 if finding:
@@ -627,18 +706,31 @@ class Pipeline:
             try:
                 await self.store.hosts.upsert(host)
             except Exception:
+                if self._stats:
+                    self._stats.count("write_errors")
                 logger.debug("Disposition update failed for %s", hw_addr, exc_info=True)
 
+        persisted = None
         # 8. Store verdict AFTER rules (so identity_shift sees the old verdict)
         try:
-            await self.store.verdicts.upsert(verdict)
+            if expired:
+                await self.store.verdicts.upsert(verdict, clear_stale_hostname=True)
+            else:
+                await self.store.verdicts.upsert(verdict)
+            if context and not expired and verdict.hostname is None:
+                verdict.hostname = context.hostname
+            persisted = verdict
         except Exception:
+            if self._stats:
+                self._stats.count("write_errors")
             logger.debug("Verdict upsert failed for %s", hw_addr, exc_info=True)
 
         # 9. Resolve device identity
         try:
-            await self._resolve_identity(hw_addr, verdict, host)
+            await self._resolve_identity(hw_addr, verdict, host, context)
         except Exception:
+            if self._stats:
+                self._stats.count("write_errors")
             logger.debug("Identity resolution failed for %s", hw_addr, exc_info=True)
 
         if self._on_verdict:
@@ -646,6 +738,8 @@ class Pipeline:
                 await self._on_verdict(hw_addr, verdict, packet)
             except Exception:
                 logger.debug("Verdict callback failed", exc_info=True)
+
+        return host, persisted
 
     def _fingerprint_lookup(self, protocol: str, packet: CapturedPacket) -> list:
         """Run protocol-specific fingerprint database lookups.
@@ -872,20 +966,27 @@ class Pipeline:
             raw=match.raw_data,
         )
 
-    async def _resolve_identity(self, hw_addr: str, verdict, host) -> None:
+    async def _resolve_identity(self, hw_addr: str, verdict, host, context=None) -> None:
         """Resolve or correlate a device identity for the given MAC."""
         from leetha.fingerprint.mac_intel import (
             is_randomized_mac, compute_correlation_score, CORRELATION_THRESHOLD,
         )
 
-        if not is_randomized_mac(hw_addr):
-            identity = await self.store.identities.find_or_create(hw_addr)
-        elif host.real_hw_addr:
-            identity = await self.store.identities.find_or_create(host.real_hw_addr)
+        linked = context.identity if context else None
+        if not is_randomized_mac(hw_addr) or host.real_hw_addr:
+            primary = host.real_hw_addr if is_randomized_mac(hw_addr) else hw_addr
+            identity = (linked if linked and linked.primary_mac == primary else
+                        await self.store.identities.find_or_create(primary))
         else:
             signals = self._build_correlation_signals(hw_addr, verdict=verdict)
-            identity = await self._correlate_or_create(hw_addr, signals)
+            identity = None
+            if host.identity_id and compute_correlation_score(signals, signals) < CORRELATION_THRESHOLD:
+                identity = linked or await self.store.identities.find_by_id(host.identity_id)
+            if identity is None:
+                identity = await self._correlate_or_create(hw_addr, signals)
 
+        prior = (identity.manufacturer, identity.device_type, identity.os_family,
+                 identity.os_version, identity.hostname, identity.confidence, identity.fingerprint)
         # Update identity metadata from verdict
         if verdict.vendor:
             identity.manufacturer = verdict.vendor
@@ -899,7 +1000,6 @@ class Pipeline:
             identity.hostname = verdict.hostname
         if verdict.certainty:
             identity.confidence = max(identity.confidence, verdict.certainty)
-        identity.last_seen = datetime.now(timezone.utc)
 
         # Keep correlation fingerprint up-to-date so future randomized
         # MACs can match against this identity's signals.
@@ -910,7 +1010,12 @@ class Pipeline:
                 merged.update(signals)
                 identity.fingerprint = merged
 
-        await self.store.identities.update(identity)
+        now = datetime.now(timezone.utc)
+        current = (identity.manufacturer, identity.device_type, identity.os_family,
+                   identity.os_version, identity.hostname, identity.confidence, identity.fingerprint)
+        if prior != current or host.identity_id != identity.id or now.timestamp() - identity.last_seen.timestamp() >= 30:
+            identity.last_seen = now
+            await self.store.identities.update(identity)
 
         # Link host to identity if changed
         if identity.id is not None and identity.id != host.identity_id:
@@ -921,6 +1026,8 @@ class Pipeline:
                 )
                 await self.store._conn.commit()
             except Exception:
+                if self._stats:
+                    self._stats.count("write_errors")
                 logger.debug("Failed to link host %s to identity %s",
                              hw_addr, identity.id, exc_info=True)
 
@@ -964,21 +1071,28 @@ class Pipeline:
         if not signals:
             return await self.store.identities.find_or_create(hw_addr)
 
+        # Self-comparison gives the maximum score these signals could earn.
+        # Avoid loading 1,000 identities for e.g. a hostname alone.
+        if compute_correlation_score(signals, signals) < CORRELATION_THRESHOLD:
+            return await self.store.identities.find_or_create(hw_addr)
+
         all_identities = await self.store.identities.find_all(limit=1000)
         best_score = 0.0
         best_identity = None
+        ambiguous = False
         for ident in all_identities:
             score = compute_correlation_score(signals, ident.fingerprint)
             if score > best_score:
                 best_score = score
                 best_identity = ident
+                ambiguous = False
+            elif score == best_score:
+                ambiguous = True
 
-        if best_score >= CORRELATION_THRESHOLD and best_identity is not None:
+        if not ambiguous and best_score >= CORRELATION_THRESHOLD and best_identity is not None:
             return best_identity
 
-        identity = await self.store.identities.find_or_create(hw_addr)
-        identity.fingerprint = signals
-        return identity
+        return await self.store.identities.find_or_create(hw_addr)
 
     async def process_batch(self, packets: list[CapturedPacket]) -> None:
         """Process multiple packets. Can be parallelized in future."""

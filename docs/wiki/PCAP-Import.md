@@ -35,7 +35,7 @@ Importing: capture.pcap
 
 ## Web UI Import
 
-1. Navigate to the Console page
+1. Open [Stream](Web-Dashboard.md#stream)
 2. Click **Import PCAP** or drag-and-drop a file
 3. Progress is shown in real time via WebSocket
 4. Devices appear in the inventory as they are processed

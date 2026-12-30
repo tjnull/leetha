@@ -72,16 +72,24 @@ def has_capture_privilege() -> bool:
     return False
 
 
+def sudo_storage_args() -> list[str]:
+    """Keep the selected backend across capture re-exec without putting DSNs in argv."""
+    names = [name for name in ("LEETHA_DATABASE_URL", "LEETHA_POSTGRES_DSN", "LEETHA_SITE_ID")
+             if name in os.environ]
+    return ["--preserve-env=" + ",".join(names)] if names else []
+
+
 def escalate_privileges() -> None:
     """Re-launch the current process with elevated privileges.
 
     On Linux/macOS this exec's via ``sudo``.  On Windows it uses the
     ``runas`` shell verb.  Prints a clear error on failure.
     """
+    args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
     if PLATFORM == "windows":
         try:
             ctypes.windll.shell32.ShellExecuteW(  # type: ignore[attr-defined]
-                None, "runas", sys.executable, " ".join(sys.argv), None, 1,
+                None, "runas", sys.executable, subprocess.list2cmdline(args), None, 1,
             )
             sys.exit(0)
         except (AttributeError, OSError) as exc:
@@ -90,7 +98,7 @@ def escalate_privileges() -> None:
 
     # Linux / macOS
     try:
-        os.execvp("sudo", ["sudo", sys.executable, *sys.argv])
+        os.execvp("sudo", ["sudo", *sudo_storage_args(), sys.executable, *args])
     except OSError as exc:
         print(f"[!] Failed to elevate privileges via sudo: {exc}", file=sys.stderr)
 

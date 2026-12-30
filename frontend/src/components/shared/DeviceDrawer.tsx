@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { getDeviceTypeColor } from "@/lib/constants";
 import { toast } from "sonner";
-import { X, ChevronDown } from "lucide-react";
+import { X, ChevronDown, Grid2X2 } from "lucide-react";
 import { authHeaders, fetchDeviceTimeline } from "@/lib/api";
 import { CustomProperties, type CustomPropsValues } from "@/components/shared/CustomProperties";
 import { CriticalityPill, type Criticality } from "@/components/CriticalityPill";
@@ -60,7 +60,15 @@ interface FingerprintEvidence {
   model?: string | null;
   raw?: Record<string, unknown>;
 }
-interface DeviceDetailResponse { device: DeviceInfo; evidence: { chain?: FingerprintEvidence[] }; }
+interface DeviceDetailResponse {
+  device: DeviceInfo;
+  evidence: { chain?: FingerprintEvidence[] };
+  interfaces?: Array<{interface: string | null; last_seen: string; sightings: number}>;
+  changes?: Array<{id: number; timestamp: string; manufacturer: string; os_family: string; os_version: string;
+    device_type: string; hostname: string; model: string; sources: string[]; interface: string}>;
+  explanation?: Record<string, {chosen: string | null; adjusted: boolean;
+    candidates: Array<{value: string; score: number; sources: string[]}>}>;
+}
 interface Observation { id: number; timestamp: string; source_type: string; confidence: number | null; }
 interface ServiceResult {
   port?: number; protocol: string; result?: string | Record<string, unknown>;
@@ -204,9 +212,9 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
       <div className="fixed inset-0 bg-black/50 z-40" onClick={onClose} />
 
       {/* Panel — takes ~half the screen */}
-      <div className="fixed top-0 right-0 h-full w-full max-w-[50vw] min-w-[500px] bg-background border-l border-border z-50 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200">
+      <div className="fixed top-0 right-0 h-full w-full sm:max-w-[max(50vw,500px)] bg-background border-l border-border z-50 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200">
         {/* Header */}
-        <div className="shrink-0 px-8 py-5 border-b border-border bg-card flex items-start justify-between">
+        <div className="shrink-0 px-4 sm:px-8 py-5 border-b border-border bg-card flex items-start justify-between">
           <div className="min-w-0 flex-1">
             <h2 className="text-xl font-semibold font-data truncate">{device?.hostname || device?.mac || mac}</h2>
             {device && (
@@ -217,7 +225,7 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
                 {device.device_type && (
                   <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                     <span className="w-2 h-2 rounded-full" style={{ background: getDeviceTypeColor(device.device_type) }} />
-                    {device.device_type}
+                    {device.device_type.replace(/_/g, " ")}
                   </div>
                 )}
                 {device.manufacturer && <span className="text-sm text-muted-foreground">{device.manufacturer}</span>}
@@ -237,7 +245,7 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
               </div>
             )}
           </div>
-          <button onClick={() => { onClose(); setShowOvrForm(false); }} className="p-2 rounded-lg hover:bg-secondary transition-colors shrink-0">
+          <button aria-label="Close host details" onClick={() => { onClose(); setShowOvrForm(false); }} className="p-2 rounded-lg hover:bg-secondary transition-colors shrink-0">
             <X size={20} />
           </button>
         </div>
@@ -251,18 +259,38 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
             </div>
           ) : device ? (
             <Tabs defaultValue="summary" className="flex flex-col">
-              <TabsList className="sticky top-0 z-10 bg-card/95 backdrop-blur mx-8 mt-4 self-start">
+              <TabsList className="sticky top-0 z-10 bg-card/95 mx-4 sm:mx-8 mt-4 self-start justify-start max-w-[calc(100%-2rem)] overflow-x-auto">
                 <TabsTrigger value="summary">Summary</TabsTrigger>
                 <TabsTrigger value="labels">Labels</TabsTrigger>
                 <TabsTrigger value="activity">Activity</TabsTrigger>
                 <TabsTrigger value="evidence">Evidence</TabsTrigger>
               </TabsList>
-              <div className="px-8 py-6 space-y-8">
+              <div className="px-4 sm:px-8 py-6 space-y-8">
 
               {/* ── Identity (Summary tab) ── */}
               <TabsContent value="summary" className="mt-0 space-y-8">
-              <Section title="Identity">
-                <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-10 gap-y-5">
+              {hourly.length > 0 && (
+                <div className="border bg-card p-4">
+                  <div className="flex flex-wrap items-baseline gap-2 mb-3">
+                    <strong className="text-lg tabular-nums">{hourly.reduce((a, b) => a + b, 0).toLocaleString()}</strong>
+                    <span className="text-xs text-muted-foreground">sightings in 24 hours · UTC</span>
+                    <span className="text-xs ml-auto text-muted-foreground">{new Set(evidence.map(e => e.source)).size} evidence sources</span>
+                  </div>
+                  <div className="flex items-end gap-1 h-12" aria-label="Sightings by hour">
+                    {hourly.map((v, i) => <div key={i} className={cn("flex-1", v ? "bg-primary/80" : "bg-muted")}
+                      title={i + ":00 · " + v + " sightings"} style={{ height: Math.max(4, v * 100 / Math.max(1, ...hourly)) + "%" }} />)}
+                  </div>
+                  <div className="flex justify-between mt-1 text-[10px] text-muted-foreground">
+                    <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+                  </div>
+                </div>
+              )}
+              <Section title="Identity" badge={(device.ip_v4 || device.ip_v6) &&
+                <a className="ml-auto flex items-center gap-1.5 text-xs text-primary hover:underline"
+                  href={"/subnets?address=" + encodeURIComponent((device.ip_v4 || device.ip_v6)!)}>
+                  <Grid2X2 size={14} /> View on subnet
+                </a>}>
+                <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-5">
                   <LabelValue label="Hardware Address" mono>
                     {device.mac}
                     {device.is_randomized_mac && <Badge variant="outline" className="ml-2 text-[9px] text-purple-400 border-purple-400/30">Randomized</Badge>}
@@ -330,11 +358,11 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
               {/* ── Classification (Summary tab) ── */}
               <TabsContent value="summary" className="mt-0 space-y-8">
               <Section title="Classification">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-5">
+                <div className="grid grid-cols-2 2xl:grid-cols-4 gap-x-5 gap-y-5">
                   <LabelValue label="Host Category">
                     <div className="flex items-center gap-2">
                       <span className="w-3 h-3 rounded-full" style={{ background: getDeviceTypeColor(device.device_type) }} />
-                      <span className="font-medium">{device.device_type || "-"}</span>
+                      <span className="font-medium">{device.device_type?.replace(/_/g, " ") || "-"}</span>
                     </div>
                   </LabelValue>
                   <LabelValue label="Platform">{device.os_family || "-"}</LabelValue>
@@ -572,7 +600,7 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
                       })}
                     </div>
                     <div className="flex justify-between text-[10px] text-muted-foreground mt-2">
-                      <span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span>
+                      <span>00:00 UTC</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
                     </div>
                   </div>
                 </Section>
@@ -601,6 +629,29 @@ export function DeviceDrawer({ mac, open, onClose }: DeviceDrawerProps) {
 
               {/* ── Coverage + Fingerprint Evidence (Evidence tab) ── */}
               <TabsContent value="evidence" className="mt-0 space-y-8">
+              {!!detailData?.interfaces?.length && <Section title="Observed on">
+                {detailData.interfaces.map(row => <div key={row.interface} className="flex flex-wrap justify-between gap-2 py-2 text-xs border-b">
+                  <span className="break-all">{row.interface || "Unknown adapter"}</span>
+                  <span className="text-muted-foreground">{row.sightings.toLocaleString()} sightings · {formatTs(row.last_seen)}</span>
+                </div>)}
+              </Section>}
+              {!!Object.keys(detailData?.explanation ?? {}).length && <Section title="Identity decisions">
+                <p className="text-xs text-muted-foreground mb-3">Scores combine source reliability and certainty. Independent sources can raise a score. Adjusted values include inferred or filtered results.</p>
+                {Object.entries(detailData?.explanation ?? {}).map(([field, result]) =>
+                  <details key={field} className="py-2 text-sm border-b" open={result.candidates.length > 1}>
+                    <summary className="cursor-pointer capitalize break-words">{field.replace(/_/g, " ")} · {result.chosen || "Unresolved"} {result.adjusted && "(adjusted)"}</summary>
+                    {result.candidates.map(candidate => <div key={candidate.value} className="mt-2 ml-4 text-xs break-words">
+                      <span className="font-data">{candidate.score.toFixed(3)}</span> · {candidate.value} · {candidate.sources.join(", ")}
+                    </div>)}
+                  </details>)}
+              </Section>}
+              {!!detailData?.changes?.length && <Section title="Identity history">
+                {detailData.changes.map(row => <div key={row.id} className="py-2 border-b break-words">
+                  <p className="text-xs text-muted-foreground">{formatTs(row.timestamp)} · {row.interface || "Unknown adapter"}</p>
+                  <p className="text-sm my-1">{[row.manufacturer, row.device_type, row.model, row.os_family, row.os_version, row.hostname].filter(Boolean).join(" · ") || "Unclassified"}</p>
+                  <p className="text-xs text-muted-foreground">{row.sources.join(", ")}</p>
+                </div>)}
+              </Section>}
               {/* ── Coverage Diagnostics ── */}
               {coverage && (
                 <Section title={`Source Coverage (${coverage.source_count} sources — ${coverage.quality})`}>
@@ -800,7 +851,7 @@ function LabelValue({ label, children, mono }: { label: string; children: React.
   return (
     <div>
       <div className="text-xs text-muted-foreground mb-1.5">{label}</div>
-      <div className={cn("text-sm", mono && "font-data")}>{children}</div>
+      <div className={cn("text-sm break-words", mono && "font-data")}>{children}</div>
     </div>
   );
 }

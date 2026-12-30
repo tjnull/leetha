@@ -6,7 +6,26 @@ the old ParsedPacket with renamed fields and a cleaner interface.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def frame_interface(frame, name: str) -> str:
+    """Include visible 802.1Q tags in the capture source, including QinQ."""
+    layer = getattr(frame, "payload", None)
+    for _ in range(4):
+        if type(layer).__name__ not in ("Dot1Q", "Dot1AD"):
+            break
+        name = f"{name}:vlan:{int(layer.vlan)}"
+        layer = layer.payload
+    return name
+
+
+def frame_time(frame) -> datetime:
+    """Scapy supplies epoch seconds, often as an EDecimal."""
+    try:
+        return datetime.fromtimestamp(float(frame.time), timezone.utc)
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return datetime.now(timezone.utc)
 
 
 @dataclass
@@ -19,10 +38,11 @@ class CapturedPacket:
     target_ip: str | None = None           # destination IP
     target_hw: str | None = None           # destination MAC
     fields: dict = field(default_factory=dict)  # protocol-specific data
-    captured_at: datetime = field(default_factory=datetime.now)
+    captured_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     raw: bytes | None = None               # original frame bytes
     interface: str | None = None           # capture interface name
     network: str | None = None             # CIDR network
+    historical: bool = False              # skip live side effects during replay
 
     def get(self, key: str, default=None):
         """Shorthand for fields.get()."""

@@ -16,7 +16,7 @@ Identifying that a device *exists* is one thing; knowing it's *currently operati
 
 ## The Sweeper
 
-Defined in [src/leetha/presence/sweeper.py](../../src/leetha/presence/sweeper.py).
+Defined in `src/leetha/presence/sweeper.py`.
 
 **Frequency:** every 60 s (configurable via `PresenceSweeper(..., period_seconds=...)`).
 

@@ -16,8 +16,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 300,
   },
   server: {
+    fs: { allow: [__dirname, path.resolve(__dirname, "../docs/images")] },
     proxy: {
       "/api": "http://localhost:8080",
+      "/health": "http://localhost:8080",
       "/ws": { target: "ws://localhost:8080", ws: true },
       "/legacy": "http://localhost:8080",
       "/static": "http://localhost:8080",

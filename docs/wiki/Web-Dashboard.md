@@ -1,135 +1,137 @@
-# Web Dashboard
+# Web dashboard
 
-> **On first load** the dashboard may show a "Leetha is starting" screen for a
-> minute or two while fingerprint indexes build in the background. Capture is
-> already running; the dashboard opens on its own when it finishes.
+Open `https://localhost` for a default local installation, or use the address your administrator provides. See [Getting Started](Getting-Started.md) for launch options and [Authentication](Authentication.md#sign-in) if you see a token prompt. The examples below use sample data.
 
-Leetha ships a React single-page application (built with shadcn/ui and Tailwind CSS) that provides real-time visibility into discovered devices, security findings, and system configuration. The frontend is pre-compiled -- no Node.js installation is necessary.
+## Overview
 
-```bash
-leetha start web                        # listen on 0.0.0.0:443
-leetha start web --port 9090            # alternative port
-leetha start web --host 127.0.0.1       # restrict to loopback
-```
+Start at `/` to check **Hosts identified**, **Observations**, **Active findings** and **Protocols**. One host can produce many observations. If counts look unexpectedly low, check **Adapters** and [Capture Health](#capture-health) before drawing conclusions about coverage.
 
----
+## Inventory
 
-## Page Guide
+Open **Inventory** (`/inventory`) and search by MAC address, IP, hostname or vendor. Narrow the list by category, platform, vendor, certainty, criticality, authorization, discovery period or presence. Sort by **Last Active** to find recently observed hosts.
 
-### Device Inventory (`/`)
+![Inventory showing host filters and sortable columns](../images/host-inventory.png)
 
-The landing page renders a sortable, searchable table of every host stored in `HostRepository`. Rows update in real time via WebSocket push.
+Select a row to open the host drawer.
 
-Columns: checkbox, MAC, IPv4, IPv6, manufacturer, device type, OS, hostname, confidence (0--100%), presence + live-status dot, disposition, first-seen timestamp, last-seen timestamp. Rows are color-coded by device category.
+- **Summary** shows identity, classification, certainty and timestamps.
+- **Labels** lets you review authorization, adjust the [presence threshold](Presence-Monitoring.md), edit [custom properties](Custom-Properties.md) or correct a classification.
+- **Activity** shows services, observations and the host timeline.
+- **Evidence** shows the sources and fingerprints behind the classification. A high certainty score still needs human review.
 
-Key interactions:
-- Free-text search spanning MAC, IP, hostname, and manufacturer
-- Drop-down filters for manufacturer, device type, OS family, alert state, adapter,
-  criticality, authorization state, and `is_online`
-- Column-header sorting — including Phase A columns (criticality uses level order,
-  not alphabetic: critical > high > medium > low)
-- Row click opens a detail drawer with tabbed content
-- **Bulk authorization** — select rows via checkboxes to reveal an Approve / Reject /
-  Revoke / Clear toolbar that applies to the selection via
-  `POST /api/devices/bulk/authorization`
-- **Discovery context filter** (`?discovery_context=learning|monitored`) — show
-  only devices that arrived after leetha learned the network, or only those
-  found during the initial learning period. See
-  [Device Authorization](Device-Authorization.md#discovery_context).
-  Learning-window policy itself lives in Settings → Discovery & Alerting; the
-  old "Set baseline" banner has been removed
-- CSV or JSON bulk export (includes owner, location, criticality, tags, notes,
-  authorization, `is_online`, `offline_since`, `presence_threshold_seconds`)
-- Toggle between identity-grouped view (merges randomized MACs) and raw MAC view
+The **Discovery** filter distinguishes hosts first seen during learning from later arrivals. Adjust the learning window in **Settings → Discovery & Alerting**. Administrators can select rows to approve, reject or revoke authorization in bulk. See [Device Authorization](Device-Authorization.md#discovery_context) for the distinction between discovery and approval.
 
-**Device drawer — tabbed layout**
+## Topology
 
-Clicking a row opens a right-hand drawer. A sticky header shows the device's
-hostname/MAC plus at-a-glance badges — disposition, device type, vendor,
-confidence, AuthorizationBadge, CriticalityPill, and the PresenceDot (Online /
-Offline). The body is organized into four tabs:
+Use **Topology** (`/topology`) to follow relationships between hosts. Open **Map key** for the line styles. LLDP links come from neighbor reports, manual links are overrides and some links are inferred. A line alone cannot confirm a cable or current traffic.
 
-- **Summary** — Identity (MAC, hostname, vendor, IPs, correlated MAC),
-  Classification (category, platform, certainty bar), Timestamps.
-- **Labels** — Authorization panel (approve/reject/revoke + optional reason),
-  Presence panel (offline-threshold slider with 1m/5m/15m/1h/4h/24h presets),
-  Custom Properties (owner, location, criticality dropdown, tags, notes), and
-  Manual Override.
-- **Activity** — Detected Services, 24-Hour Activity histogram, Recent
-  Observations, full Timeline.
-- **Evidence** — Source Coverage diagnostics, Fingerprint Evidence chain.
+![Grouped network map with infrastructure and endpoint icons](../images/topology-grouped.png)
 
-### Alert Center (`/alerts`)
+- **Recent activity** marks a device or group seen in the past 45 seconds. The light moves along its link when animations are enabled and stays centered with reduced motion. Its movement does not establish packet direction, route or bandwidth.
+- **Grouped** combines four or more eligible endpoints with the same parent, subnet and link type. Zoom in to see how many members were seen in the last 30 minutes. A quiet device can appear offline.
+- Open a group to find a member or choose **Devices** for individual devices. Search works within the current filters. Press Enter to locate the first match.
+- Hover over an icon to highlight direct links. Select a device to inspect its record. Switch orientation or use **Fit map to view** to recover the wider context.
+- Device totals include grouped members and exclude the Internet marker. [SVG exports and shared images](#topology-export-and-share-links) include the full network even when the browser view is filtered.
 
-Aggregates all active alerts with severity badges:
+## Subnets
 
-- **Critical** -- spoofing confirmed, DHCP anomaly
-- **Warning** -- OS family change detected, stale database source
-- **Info** -- new host appeared, MAC randomization flagged
+Open **Subnets** (`/subnets`) from the sidebar or **Subnet map** from Inventory. Select an
+adapter and its connected IPv4 or IPv6 network. Leetha uses the adapter's
+actual mask. It never sends probes. The grid shows up to 256 addresses at
+a time, while counts cover the entire selected prefix. Use the block
+arrows, the observed block list, or **Jump to IP address** for large networks.
 
-Alerts can be acknowledged individually or in batch.
+- **Identified** means an observed address has a host with a hostname,
+  vendor, category, or platform. Identification does not imply authorization.
+- **Discovered** means a host was observed without those details.
+- **This adapter** marks the collector's own addresses.
+- **Not observed** means no retained match on this interface. The address
+  could still be in use. IPv4 network and broadcast addresses are excluded
+  from coverage except on /31 and /32 networks.
 
-### Attack Surface (`/attack-surface`)
+Select a count to highlight addresses. Select a cell to see last observation
+times and open a host's detailed record. Multiple MACs can reflect address
+reuse. An **Inventory match** uses the host address when an older sighting
+lacks a source IP. Destination-only traffic, offline captures and other
+adapters are excluded. Changing the retention policy can change coverage.
 
-Split-panel layout:
+![Subnet address grid with coverage counts and selected address details](../images/subnet-map.png)
 
-- **Left panel -- Attack Chains**: Multi-step playbooks showing adapter, triggering findings, numbered attack steps, and copy-ready tool commands.
-- **Right panel -- Findings**: Individual `FindingRule` results with severity, evidence summary, affected hosts, and tool suggestions.
+## Detections
 
-Filtering by severity or rule category. Full-text search across all findings. One-click command copy. Device or rule exclusion controls.
+In **Detections** (`/detections`), active incidents group findings for one device and detection type. Select a severity, device, type or recent incident to open the matching records in **Findings**. Use **Reset filters** to return to the full active list.
 
-### Console (`/console`)
+**Daily findings** counts individual findings across seven UTC dates, including resolved findings. Select a bar to see its severity counts. The chart and the incident cards use different units. The current API groups up to 10,000 active findings and builds the timeline from up to 50,000 recent findings.
 
-Browser-based operational console with four tabs:
+![Detections dashboard and daily findings by severity](../images/detections.png)
 
-- **Live Stream**: Real-time packet feed with protocol filter and full-decode toggle.
-- **Network Overview**: Subnet and adapter summary with host counts per CIDR.
-- **Filter Builder**: Visual BPF filter constructor for protocol, MAC, and IP criteria.
-- **Capture Config**: Adapter selection, mode switching (passive/probe), and runtime tuning.
+In **Findings**, check the device, time range and evidence for each incident. Review **Exclusions** when a known rule or device appears to be missing.
 
-### Database Sync (`/sync`)
+## Exposure
 
-Shows all 12 fingerprint sources with their record counts, last-synced timestamps, and status indicators. Trigger a full refresh or update individual sources with per-source download progress (bytes transferred, files processed, parsing stage).
+The **Exposure** matrix (`/exposure`) groups findings by category and severity. Select a cell to review that combination, or a category name to include every severity. **Affected hosts** counts each host once per finding, even if the same host appears on several ports. Select a host to see the underlying findings.
 
-**Inventory Sources panel** — above the fingerprint sources list, an Inventory
-Sources card lets you upload a DHCP lease file (ISC dhcpd or dnsmasq format,
+The dashboard separates informational findings from low and medium severity. Use the **Chains** card to open the chains view. A failed refresh is marked as unavailable or shows the previous report with a warning.
+
+![Exposure matrix by category and severity with affected hosts](../images/exposure.png)
+
+## Stream
+
+In **Stream** (`/stream`), **Live stream** shows the newest packets first. Each bar counts packet messages received by this browser in one completed second over the last minute. Packet rows show capture times, so imported captures can show earlier dates. Use Capture Health to check the capture engine's throughput.
+
+- Select a protocol bar or use the protocol menu to filter the list. Search by hostname, address or packet field. **Filters** adds IP, MAC and alert criteria. These controls only change the list.
+- Select a row to inspect its full addresses, device identity, packet fields and any attached evidence or alerts.
+- Scrolling down, choosing **Older** or pressing **Pause** freezes the view while new packets keep arriving. **Resume** returns to the newest packets. The browser retains 200 packets and displays 50 per page. During a long pause older packets can leave the live buffer.
+- **Clear stream history** resets the browser's buffer, chart and session count. Stored observations remain available.
+
+**Overview** separates 24-hour protocol and connection statistics from addresses ranked in the current buffer. **Filter builder** manages capture filters. **Capture config** shows interface settings and the PCAP export action. To import a capture, use **Import PCAP** or drop a capture file on the page.
+
+![Live packet stream with protocol filters and recent packets](../images/stream.png)
+
+## Sources
+
+Open **Sources** (`/feeds`). Select a status tile to filter the feed list. Each entry identifies its publisher, origin, upstream link, and local cache information. **Sync date unknown** includes older snapshots with only a file modification time. A successful download alone cannot confirm that a device classification is correct. See [Fingerprint Sources](Fingerprint-Sources.md).
+
+**Inventory Sources** appears below the feed list. It lets you upload a DHCP lease file (ISC dhcpd or dnsmasq format,
 auto-detected). Imported devices appear in the device inventory with
 `passively_observed=false` until a real packet arrives for them, suppressing
 the `new_host` rule for inventory-only hosts. See
 [Inventory Sources](Inventory-Sources.md) for the underlying importer
 framework.
 
-### Adapter Management (`/interfaces`)
+![Reference feeds with sync status and source details](../images/feeds.png)
 
-Adapters are grouped into cards by type (physical, tap, tun). Each card displays the adapter's state, classification, MAC address, and IP bindings. Capture can be toggled on or off per adapter with immediate effect. Selections persist across restarts.
+## Rules
 
-### Settings (`/settings`)
+Open **Rules** (`/rules`) to review custom fingerprint patterns. Select a pattern type and use **Live Test** to check a proposed match. Use JSON import and export to move patterns between installations.
 
-Tabbed configuration panel:
+## Capture Health
 
-- **General**: Dashboard host/port, worker count, database batch options
-- **TLS/HTTPS**: TLS certificate and private key selection with a file browser (restricted to `~/`, `/etc/leetha`, `/var/lib/leetha`). Private keys are written with `0o600` permissions.
-- **Capture**: Adapter defaults, BPF filter customization, probe parameters
-- **Sync**: Auto-sync cadence, source toggles, cache path
-- **Advanced**: Debug logging, Store maintenance, configuration import/export
+Check **Capture Health** (`/capture-health`) for the processing queue, hourly sightings, resource use and inputs this session. A growing queue means processing is falling behind input. Compare drops and memory use with [Memory Usage and Swap](Memory-Usage.md). Stream counts only describe packets delivered to your browser.
 
-### Pattern Editor (`/patterns`)
+## Adapters
 
-CRUD interface for custom fingerprint patterns organized by type (hostname regex, DHCP Option 60 key, MAC prefix). Supports JSON import/export for sharing patterns across deployments.
+Open **Adapters** (`/adapters`) to check interface addresses and capture state. Enable capture on the intended interface. If the list is empty or traffic never appears, check interface availability and capture permissions on the server. See [Interface Types and VPN Capture](Interface-Types-VPN-Capture.md).
 
-### Detections (`/detections`)
+## Settings
 
-Split-pane triage interface with a findings list on the left and an inline evidence panel on the right.
+In **Settings** (`/settings`), use **General** for server preferences, **Capture & Probing** for collection options and **Discovery & Alerting** for the learning window. **Database** covers storage, **Notifications** configures delivery, and **Appearance** adjusts display preferences. Use **Import / Export** to transfer configuration.
 
-- **Findings List** (left, ~40%): Compact cards showing detection subtype, device MAC/IP, alert count, and relative timestamp. Filter by severity (Critical / Suspicious / Informational), search by MAC, IP, or manufacturer, and sort by severity, alert count, or recency.
-- **Evidence Panel** (right, ~60%): Selecting a finding loads its full evidence inline — detection context, analyst notes, ARP history, fingerprint history, raw evidence records, and recent observations. Actions include Dismiss All, Suppress, and Mark Known.
-- **Config Drawer**: A gear icon in the stats bar opens a slide-out panel for managing Trusted Bindings and Suppression Rules.
+## Docs
 
-All alert types flow into findings: new devices, OS changes, MAC randomization, ARP spoofing subtypes, DHCP anomalies, OUI mismatches, fingerprint drift, and low-confidence identifications.
-
----
+Open **Docs** (`/docs`) to browse the bundled guides. Filter by title or use **On this page** to jump to a section. Select a screenshot to open it at full size in a new tab. On narrow screens, open **Guides** to browse the list. Copy the address after selecting a section to share its location with another user of the same instance.
 
 ## REST API
+
+See [Authentication](Authentication.md#api-authentication) for request headers and roles.
+
+### Documentation and capture
+
+| Verb | Path | Returns |
+| --- | --- | --- |
+| GET | `/api/wiki` | Ordered guide titles and slugs |
+| GET | `/api/wiki/{slug}` | Rendered guide HTML and title |
+| GET | `/api/capture/health` | Processing and resource statistics |
 
 ### Host Endpoints
 
@@ -137,15 +139,15 @@ All alert types flow into findings: new devices, OS changes, MAC randomization, 
 |------|------|---------|
 | GET | `/api/devices` | Paginated, filterable, sortable host list. Filters: `q`, `manufacturer`, `device_type`, `os_family`, `alert_status`, `interface`, `confidence_min`, `criticality`, `owner`, `location`, `tag`, `authorization`, `is_online` |
 | GET | `/api/devices/export` | Bulk CSV or JSON export (includes custom-property + authorization + presence columns) |
-| GET | `/api/devices/{mac}` | Single host detail with Phase A fields merged |
+| GET | `/api/devices/{mac}` | Single host detail with authorization, labels and presence |
 | GET | `/api/devices/{mac}/detail` | Single host detail plus evidence chain |
 | GET | `/api/devices/{mac}/observations` | Evidence timeline for one host |
 | GET | `/api/devices/{mac}/coverage` | Source coverage diagnostics |
-| POST | `/api/devices/{mac}/acknowledge` | Mark new-host alert as seen |
-| POST | `/api/devices/{mac}/override` | Apply a manual Verdict override |
+| GET | `/api/subnets` | Connected prefixes and observed addresses |
+| PUT | `/api/devices/{mac}/override` | Apply a manual Verdict override |
 | PATCH | `/api/devices/{mac}` | Update custom properties (owner, location, criticality, tags, notes, presence_threshold_seconds). Validates: criticality ∈ {low, medium, high, critical}, tags ≤ 20 non-empty strings, threshold 30--86400s, owner/location ≤ 200 chars, notes ≤ 2000 chars |
 
-### Authorization Endpoints *(Phase A.2)*
+### Authorization Endpoints
 
 | Verb | Path | Role | Returns |
 |------|------|------|---------|
@@ -164,7 +166,7 @@ Body schema for approve/reject/revoke (all optional): `{"reason": "..."}` — re
 
 Bulk body: `{"action": "approve"|"reject"|"revoke", "macs": [...], "reason": "..."}`. Returns `{updated: N, missing: [...], action}`.
 
-### Inventory Endpoints *(Phase A.3)*
+### Inventory Endpoints
 
 | Verb | Path | Role | Returns |
 |------|------|------|---------|
@@ -174,8 +176,10 @@ Bulk body: `{"action": "approve"|"reject"|"revoke", "macs": [...], "reason": "..
 
 | Verb | Path | Returns |
 |------|------|---------|
+| GET | `/api/incidents/grouped` | Grouped findings |
+| GET | `/api/incidents/timeline` | Finding totals over time |
 | GET | `/api/alerts` | Filterable alert list |
-| POST | `/api/alerts/{id}/acknowledge` | Acknowledge a single alert |
+| POST | `/api/alerts/{alert_id}/acknowledge` | Acknowledge a single alert |
 
 ### Attack Surface Endpoints
 
@@ -184,10 +188,9 @@ Bulk body: `{"action": "approve"|"reject"|"revoke", "macs": [...], "reason": "..
 | GET | `/api/attack-surface` | Complete analysis (findings + chains + summary) |
 | GET | `/api/attack-surface/summary` | Aggregate statistics |
 | GET | `/api/attack-surface/chains` | Chain list only |
-| GET | `/api/attack-surface/export` | JSON finding export |
 | GET | `/api/attack-surface/exclusions` | Active exclusion list |
 | POST | `/api/attack-surface/exclude` | Create exclusion (ip, mac, or rule) |
-| DELETE | `/api/attack-surface/exclude/{type}/{value}` | Remove an exclusion |
+| DELETE | `/api/attack-surface/exclude/{exc_type}/{exc_value}` | Remove an exclusion |
 
 ### Adapter Endpoints
 
@@ -202,49 +205,21 @@ Bulk body: `{"action": "approve"|"reject"|"revoke", "macs": [...], "reason": "..
 | Verb | Path | Returns |
 |------|------|---------|
 | GET | `/api/sync/sources` | Source list with status |
-| POST | `/api/sync/run` | Initiate sync for a named source |
+| POST | `/api/sync/{source_name}` | Initiate sync for a named source |
 
 ### Pattern Endpoints
 
 | Verb | Path | Returns |
 |------|------|---------|
 | GET | `/api/patterns` | All custom patterns |
-| POST | `/api/patterns/add` | Register a new pattern |
-| POST | `/api/patterns/remove` | Delete a pattern |
+| POST | `/api/patterns/{pattern_type}` | Register a new pattern |
+| DELETE | `/api/patterns/{pattern_type}/{index}` | Delete a pattern |
 
 ---
 
-## Additional Routes
-
-The React frontend includes several additional routes beyond the primary pages described above:
-
-| Route | Purpose |
-|-------|---------|
-| `/inventory` | Host inventory view (alias for the device table at `/`) |
-| `/detections` | Detection findings with split-pane triage view |
-| `/exposure` | Attack surface analysis (alias for `/attack-surface`) |
-| `/stream` | Live packet stream viewer with protocol filters |
-| `/feeds` | Sync source management (alias for `/sync`) |
-| `/rules` | Pattern editor and rule browser (alias for `/patterns`) |
-| `/adapters` | Interface management (alias for `/interfaces`) |
-| `/docs` | Built-in knowledge base with searchable documentation |
-
 ### Topology Export and Share Links
 
-The topology page has an **Export SVG** button and a **Share** dropdown.
-
-**Export** renders the current map server-side and downloads it as a
-standalone SVG, so it can be dropped into a report or ticket. The layout is
-deterministic (internet → infrastructure → endpoints) rather than a force
-simulation, so re-exporting an unchanged network produces an identical file.
-
-```bash
-curl -k -H "Authorization: Bearer $TOKEN" \
-  https://leetha.lan/api/topology/export.svg -o topology.svg
-```
-
-**Share links** give someone a read-only snapshot without provisioning an
-account:
+**Export** downloads the full server-rendered SVG. A **Share** link gives anyone who has the URL read-only access to the network picture. Treat the URL as sensitive. Rotating or revoking it stops future access through the old URL. Previously downloaded images remain available to their recipients.
 
 | Method | Route | Role | Purpose |
 |---|---|---|---|
@@ -254,50 +229,6 @@ account:
 | `DELETE` | `/api/topology/share` | admin | Revoke the link |
 | `GET` | `/share/{key}/topology.svg` | none | The read-only snapshot |
 
-Security properties worth knowing:
+## Live updates
 
-- A share key is **not an API token**. It is stored in its own file as a
-  SHA-256 digest, verified with a constant-time compare, and consulted only by
-  the share endpoint. A leaked link exposes the picture and nothing else.
-- The raw key is returned **once**, at creation. Rotating immediately
-  invalidates any previously issued link.
-- `/share/` is exempt from API authentication by design — the key in the URL
-  *is* the credential. An invalid or revoked key returns `404`, not `403`, so
-  the endpoint does not confirm whether a link ever existed.
-- Device-supplied hostnames are escaped before rendering.
-
-### API Rate Limiting
-
-All REST API endpoints are rate-limited to **120 requests per minute per IP address**. Exceeding this limit returns HTTP 429 (Too Many Requests) with a `Retry-After` header. WebSocket connections are not rate-limited.
-
-### MAC Address Validation
-
-API endpoints that accept MAC addresses (e.g. `/api/devices/{mac}`, `/api/trust`) validate the format before processing. Accepted formats: `AA:BB:CC:DD:EE:FF`, `AA-BB-CC-DD-EE-FF`, and `AABBCCDDEEFF`. Invalid MAC addresses return HTTP 400 with a descriptive error message.
-
----
-
-## WebSocket Stream
-
-Connect to `wss://<host>:<port>/ws` using the `leetha-v1` subprotocol to receive push events:
-
-| Event | Payload Summary |
-|-------|-----------------|
-| `device_added` | Full host record for a newly discovered device |
-| `device_updated` | Updated fields after re-identification or new Evidence |
-| `device_deleted` | MAC of the removed host |
-| `alert` | Alert object with severity, type, and affected host |
-| `capture_status` | Adapter name and new state (started / stopped) |
-
-The React frontend subscribes automatically and applies incremental DOM updates -- no polling required.
-
----
-
-## Security Hardening
-
-- **TLS enabled by default** -- the dashboard serves over HTTPS. Use `--no-tls` to disable TLS if needed for development.
-- **CORS** -- restricted to localhost origins only.
-- **OpenAPI docs disabled** -- `/api/docs` and `/api/redoc` are not available.
-- **`/metrics` requires auth** -- the metrics endpoint is not exempt from authentication.
-- **SQL query endpoint** -- uses read-only mode to prevent data modification.
-- **PCAP upload** -- filenames are sanitized to prevent path traversal.
-- **Filesystem browsing** -- the TLS cert/key file browser is restricted to `~/`, `/etc/leetha`, and `/var/lib/leetha`.
+The dashboard uses `/ws` for events including `device_discovered`, `device_update`, `finding_created`, `import_progress` and `import_complete`. Some views also fetch periodic summaries. See [WebSocket authentication](Authentication.md#browser-and-websocket-sessions).

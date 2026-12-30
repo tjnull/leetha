@@ -514,14 +514,17 @@ class LeethaConsole:
         # Status bar
         synced = self._count_synced_sources()
         total = len(SourceRegistry().list_sources())
-        db_tag = "[green]ready[/green]" if self.config.db_path.is_file() else "[yellow]new[/yellow]"
+        from leetha.store.pg_connection import primary_dsn
+        postgres = bool(primary_dsn(self.config.db_path))
+        target = "PostgreSQL" if postgres else str(self.config.db_path)
+        db_tag = "[green]ready[/green]" if postgres or self.config.db_path.is_file() else "[yellow]new[/yellow]"
         src_color = "green" if synced == total else "yellow"
 
         self.console.print()
         self.console.print(
             f"  [dim]Sources:[/dim] [{src_color}]{synced}/{total}[/{src_color}]  "
             f"[dim]│[/dim]  [dim]DB:[/dim] {db_tag}  "
-            f"[dim]│[/dim]  [dim]Path:[/dim] [dim white]{self.config.db_path}[/dim white]"
+            f"[dim]│[/dim]  [dim]Storage[/dim] [dim white]{target}[/dim white]"
         )
 
         # Auto-detect and display interfaces (skip full table if already selected)
@@ -1017,11 +1020,12 @@ class LeethaConsole:
         """
         import os
         import sys
-        leetha_bin = os.path.abspath(sys.argv[0])
+        script = [] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])]
         iface_args: list[str] = []
         for iface in self.interfaces:
             iface_args.extend(["-i", iface.name])
-        os.execvp("sudo", ["sudo", sys.executable, leetha_bin] + iface_args)
+        from leetha.platform import sudo_storage_args
+        os.execvp("sudo", ["sudo", *sudo_storage_args(), sys.executable, *script, *iface_args])
 
     async def _cmd_live(self, args: list[str]) -> None:
         decode = "--decode" in args
@@ -1383,12 +1387,13 @@ class LeethaConsole:
         else:
             alert_line = f"[bold yellow]{alert_count}[/bold yellow]"
 
+        from leetha.store.pg_connection import primary_dsn
         rows = [
             ("Capture",   capture_line),
             ("Sources",   f"[{src_color}]{synced}/{total}[/{src_color}] synced"),
             ("Devices",   f"[bold]{device_count:,}[/bold] discovered"),
             ("Alerts",    f"{alert_line} active"),
-            ("Database",  f"[dim]{self.config.db_path}[/dim]"),
+            ("Database",  "[dim]PostgreSQL[/dim]" if primary_dsn(self.config.db_path) else f"[dim]{self.config.db_path}[/dim]"),
             ("Cache",     f"[dim]{self.config.cache_dir}[/dim]"),
         ]
 

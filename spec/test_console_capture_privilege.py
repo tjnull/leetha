@@ -62,3 +62,20 @@ def test_reexec_under_sudo_preserves_interfaces(monkeypatch):
     assert captured["args"].count("-i") == 2
     assert "eth0" in captured["args"]
     assert "wlan0" in captured["args"]
+
+
+def test_frozen_reexec_passes_binary_only_once(monkeypatch):
+    import sys
+    from leetha import platform
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/usr/bin/leetha")
+    monkeypatch.setattr(sys, "argv", [sys.executable, "-i", "eth0"])
+    monkeypatch.setattr(platform, "PLATFORM", "linux")
+    calls = []
+    monkeypatch.setattr("os.execvp", lambda _file, args: calls.append(args))
+    platform.escalate_privileges()
+    LeethaConsole(interfaces=[InterfaceConfig(name="eth0")])._reexec_under_sudo()
+    assert len(calls) == 2
+    for cmd in calls:
+        assert cmd == ["sudo", *platform.sudo_storage_args(), sys.executable, "-i", "eth0"]

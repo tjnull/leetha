@@ -1,9 +1,9 @@
+import { useSearchParams } from "react-router-dom";
 import { useState, useMemo, useRef, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   fetchIncidents, fetchIncidentDetail,
-  fetchIncidentStats, fetchIncidentTimeline, fetchIncidentTopDevices,
   resolveIncident, reopenIncident, saveIncidentNotes,
   exportFindingsUrl,
   fetchTrustedBindings, addTrustedBinding, removeTrustedBinding,
@@ -22,17 +22,15 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
-  ShieldAlert, Shield, Plus, Search,
-  AlertTriangle, Info, ChevronDown,
-  TrendingUp, TrendingDown, Minus,
-  Trash2, LayoutDashboard,
-  ListFilter, Ban, X,
+  Shield, Plus, Search,
+  AlertTriangle, ChevronDown,
+  Trash2,
+  Ban, X,
   Download,
 } from "lucide-react";
-import {
-  AreaChart, Area, BarChart, Bar,
-  XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
-} from "recharts";
+import { DetectionOverview, type DetectionFilters } from "@/components/findings/DetectionOverview";
+import { LoadState } from "@/components/findings/Summary";
+import { IconDashboard, IconPatterns, IconSettings } from "@/components/layout/SidebarIcons";
 
 // ═══════════════════════════════════════════
 //  Constants
@@ -49,6 +47,8 @@ const SUBTYPE_LABELS: Record<string, string> = {
   infra_offline: "Device Offline",
   dhcp_anomaly: "DHCP Anomaly",
   new_device: "New Device",
+  device_came_online: "Device Online",
+  device_went_offline: "Device Offline",
   os_change: "OS Change",
   mac_randomized: "MAC Randomized",
   unclassified: "Low Confidence",
@@ -59,28 +59,15 @@ const SUBTYPE_LABELS: Record<string, string> = {
 };
 
 const SEVERITY_COLORS = {
-  threat: { border: "border-l-red-500", bg: "bg-red-500/10", text: "text-red-400", chart: "#ef4444" },
-  suspicious: { border: "border-l-yellow-500", bg: "bg-yellow-500/10", text: "text-yellow-400", chart: "#eab308" },
-  informational: { border: "border-l-blue-500", bg: "bg-blue-500/10", text: "text-blue-400", chart: "#3b82f6" },
-};
-
-const CATEGORY_COLORS: Record<string, string> = {
-  new_host: "#3b82f6",
-  identity_shift: "#ef4444",
-  addr_conflict: "#f97316",
-  dhcp_anomaly: "#eab308",
-  behavioral_drift: "#8b5cf6",
-  randomized_addr: "#06b6d4",
-  stale_source: "#6b7280",
-  low_certainty: "#9ca3af",
-  sensor_connect: "#22c55e",
-  sensor_disconnect: "#f59e0b",
+  threat: { border: "border-l-red-500", bg: "bg-destructive/10", text: "text-destructive", chart: "#ef4444" },
+  suspicious: { border: "border-l-yellow-500", bg: "bg-warning/10", text: "text-warning", chart: "#eab308" },
+  informational: { border: "border-l-blue-500", bg: "bg-info/10", text: "text-info", chart: "#3b82f6" },
 };
 
 const TABS = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "findings", label: "Findings", icon: ListFilter },
-  { id: "exclusions", label: "Exclusions", icon: Ban },
+  { id: "dashboard", label: "Dashboard", icon: IconDashboard },
+  { id: "findings", label: "Findings", icon: IconPatterns },
+  { id: "exclusions", label: "Exclusions", icon: IconSettings },
 ] as const;
 
 // ═══════════════════════════════════════════
@@ -96,24 +83,6 @@ function relativeTime(iso: string | null): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h`;
   return `${Math.floor(hrs / 24)}d`;
-}
-
-// ═══════════════════════════════════════════
-//  Chart Tooltip
-// ═══════════════════════════════════════════
-
-function ChartTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2 shadow-lg">
-      <p className="text-xs font-medium mb-1">{label}</p>
-      {payload.map((p: any) => (
-        <p key={p.name} className="text-xs" style={{ color: p.color }}>
-          {p.name}: {p.value}
-        </p>
-      ))}
-    </div>
-  );
 }
 
 // ═══════════════════════════════════════════
@@ -137,24 +106,28 @@ export default function ThreatDetection() {
   const queryClient = useQueryClient();
 
   // Tab state
-  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [params, setParams] = useSearchParams();
+  const activeTab = TABS.find(tab => tab.id === params.get("tab"))?.id ?? "dashboard";
+  function setActiveTab(tab: string) {
+    setParams(prev => {
+      if (tab === "dashboard") prev.delete("tab");
+      else prev.set("tab", tab);
+      return prev;
+    });
+  }
 
   // Data queries
   const [showResolved, setShowResolved] = useState(false);
-  const { data: incidentData } = useQuery({
-    queryKey: ["incidents", showResolved],
-    queryFn: () => fetchIncidents(showResolved),
+  const includeResolved = activeTab === "findings" && showResolved;
+  const { data: incidentData, isError, refetch } = useQuery({
+    queryKey: ["incidents", includeResolved],
+    queryFn: () => fetchIncidents(includeResolved),
     refetchInterval: 15000,
   });
-  const { data: stats } = useQuery({ queryKey: ["incident-stats"], queryFn: fetchIncidentStats, refetchInterval: 30000 });
-  const { data: timelineData } = useQuery({ queryKey: ["incident-timeline"], queryFn: fetchIncidentTimeline, refetchInterval: 60000 });
-  const { data: topDevicesData } = useQuery({ queryKey: ["incident-top-devices"], queryFn: fetchIncidentTopDevices, refetchInterval: 30000 });
   const { data: bindings = [] } = useQuery({ queryKey: ["trusted-bindings"], queryFn: fetchTrustedBindings });
   const { data: rules = [] } = useQuery({ queryKey: ["suppression-rules"], queryFn: fetchSuppressionRules });
 
-  const incidents = incidentData?.incidents ?? [];
-  const timeline = timelineData?.timeline ?? [];
-  const topDevices = topDevicesData?.devices ?? [];
+
 
   // Findings tab state
   const [severityFilter, setSeverityFilter] = useState("all");
@@ -180,7 +153,7 @@ export default function ThreatDetection() {
       setPendingIds(prev => { const next = new Set(prev); next.delete(incidentId); return next; });
       await resolveIncident(incidentId, disposition);
       queryClient.invalidateQueries({ queryKey: ["incidents"] });
-      queryClient.invalidateQueries({ queryKey: ["incident-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["incident-timeline"] });
     }, 5000);
     pendingResolves.current.set(incidentId, timer);
 
@@ -206,20 +179,23 @@ export default function ThreatDetection() {
   const [exSubtype, setExSubtype] = useState("");
   const [exReason, setExReason] = useState("");
 
+  const incidents = useMemo(() => (incidentData?.incidents ?? []).filter(i => !pendingIds.has(i.id)), [incidentData, pendingIds]);
+  const [focus, setFocus] = useState<DetectionFilters>({});
+  function openFindings(filters: DetectionFilters) {
+    setFocus({ host: filters.host, id: filters.id });
+    setShowResolved(false);
+    setSearchText("");
+    setSeverityFilter(filters.severity ?? "all");
+    setRuleFilter(filters.rule ?? "all");
+    setExpandedIncidentId(null);
+    setActiveTab("findings");
+  }
+
   // --- Available rule types for filter ---
   const availableRules = useMemo(() => {
     const set = new Set(incidents.map((i) => i.subtype));
     return Array.from(set).sort();
   }, [incidents]);
-
-  // --- Category chart data ---
-  const categoryChartData = useMemo(() => {
-    return (stats?.categories ?? []).map((c) => ({
-      name: SUBTYPE_LABELS[c.name] ?? c.name,
-      count: c.count,
-      color: CATEGORY_COLORS[c.name] ?? "#6b7280",
-    }));
-  }, [stats]);
 
   // --- Handlers ---
 
@@ -268,25 +244,25 @@ export default function ThreatDetection() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="@container min-w-0 space-y-4">
       {/* Tab bar */}
-      <div className="flex items-center border-b border-border">
-        <div className="flex gap-0">
+      <div className="flex items-center overflow-x-auto border-b border-border">
+        <div className="flex w-full flex-wrap gap-3 @[600px]:gap-6">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                aria-pressed={isActive} onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors -mb-px",
+                  "flex shrink-0 items-center gap-2 pb-3 text-xs @[600px]:text-sm font-medium border-b-2 transition-colors",
                   isActive
-                    ? "border-primary text-foreground"
+                    ? "border-primary text-primary"
                     : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
                 )}
               >
-                <Icon size={15} />
+                <Icon size={18} className="hidden @[600px]:block" />
                 {tab.label}
                 {tab.id === "findings" && incidents.length > 0 && (
                   <Badge variant="secondary" className="ml-1 text-[10px] h-4 px-1.5">{incidents.length}</Badge>
@@ -303,170 +279,13 @@ export default function ThreatDetection() {
       {/* ════════════════════════════════════════
           Dashboard Tab
          ════════════════════════════════════════ */}
-      {activeTab === "dashboard" && (
-        <div className="space-y-5">
-          {/* Info card */}
-          <div className="rounded-xl bg-primary/[0.04] border border-primary/20 p-4">
-            <div className="flex items-start gap-3">
-              <Info size={18} className="text-primary shrink-0 mt-0.5" />
-              <div className="space-y-1.5">
-                <h3 className="text-sm font-semibold">About Detections</h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  Leetha continuously monitors network traffic for anomalous behavior, identity changes, and security events.
-                  Detections include <span className="text-foreground font-medium">identity shifts</span> (device fingerprint changes),{" "}
-                  <span className="text-foreground font-medium">address conflicts</span> (multiple MACs claiming the same IP),{" "}
-                  <span className="text-foreground font-medium">DHCP anomalies</span> (rogue servers, starvation),{" "}
-                  <span className="text-foreground font-medium">behavioral drift</span> (DNS affinity changes), and{" "}
-                  <span className="text-foreground font-medium">sensor events</span> (remote sensor connect/disconnect).
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {["Identity Shift", "Address Conflict", "DHCP Anomaly", "Behavioral Drift", "MAC Spoofing", "Sensor Events"].map((tag) => (
-                    <span key={tag} className="text-[10px] px-2 py-0.5 rounded-full border border-border bg-card text-muted-foreground">{tag}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Stat cards with trends */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {[
-              { key: "threat" as const, label: "THREAT", icon: ShieldAlert, color: "text-red-400" },
-              { key: "suspicious" as const, label: "SUSPICIOUS", icon: AlertTriangle, color: "text-yellow-400" },
-              { key: "informational" as const, label: "INFORMATIONAL", icon: Info, color: "text-blue-400" },
-              { key: "total" as const, label: "TOTAL", icon: Shield, color: "text-foreground" },
-            ].map((s) => {
-              const count = stats?.severity?.[s.key] ?? 0;
-              const trend = stats?.trends?.[s.key];
-              return (
-                <div key={s.key} className="rounded-xl bg-card border border-border p-5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <s.icon size={14} className={s.color} />
-                        <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">{s.label}</span>
-                      </div>
-                      <p className="text-2xl font-bold">{count}</p>
-                    </div>
-                    {trend && trend.direction !== "flat" && (
-                      <div className={cn("flex items-center gap-1 text-xs", trend.direction === "up" ? "text-red-400" : "text-green-400")}>
-                        {trend.direction === "up" ? <TrendingUp size={14} /> : <TrendingDown size={14} />}
-                        <span>{trend.percentage}%</span>
-                      </div>
-                    )}
-                    {trend?.direction === "flat" && (
-                      <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                        <Minus size={14} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Timeline chart */}
-          {timeline.length > 0 && (
-            <div className="rounded-xl bg-card border border-border p-5">
-              <h3 className="text-sm font-semibold mb-1">Findings Over Time</h3>
-              <p className="text-[10px] text-muted-foreground mb-4">Last 7 days, grouped by severity</p>
-              <div style={{ height: 200 }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={timeline} margin={{ left: 0, right: 0, top: 0, bottom: 0 }}>
-                    <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} tickFormatter={(v) => v.slice(5)} />
-                    <YAxis tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} allowDecimals={false} width={30} />
-                    <Tooltip content={<ChartTooltip />} />
-                    <Area type="monotone" dataKey="threat" stackId="1" fill="#ef4444" stroke="#ef4444" fillOpacity={0.3} name="Threat" />
-                    <Area type="monotone" dataKey="suspicious" stackId="1" fill="#eab308" stroke="#eab308" fillOpacity={0.3} name="Suspicious" />
-                    <Area type="monotone" dataKey="informational" stackId="1" fill="#3b82f6" stroke="#3b82f6" fillOpacity={0.3} name="Informational" />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-
-          {/* Category breakdown */}
-          {categoryChartData.length > 0 && (
-            <div className="rounded-xl bg-card border border-border p-5">
-              <h3 className="text-sm font-semibold mb-1">Detection Type Breakdown</h3>
-              <p className="text-[10px] text-muted-foreground mb-4">Active findings grouped by detection rule</p>
-              <div style={{ height: Math.max(categoryChartData.length * 44, 120) }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={categoryChartData} layout="vertical" margin={{ left: 0, right: 15, top: 0, bottom: 0 }}>
-                    <XAxis type="number" tick={{ fontSize: 10, fill: "#71717a" }} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: "#a1a1aa" }} tickLine={false} axisLine={false} width={140} />
-                    <Tooltip content={<ChartTooltip />} cursor={{ fill: "rgba(255,255,255,0.03)" }} />
-                    <Bar dataKey="count" radius={[0, 4, 4, 0]} maxBarSize={20}>
-                      {categoryChartData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-
-          {/* Most Targeted Devices */}
-          {topDevices.length > 0 && (
-            <div className="rounded-xl bg-card border border-border p-5">
-              <h3 className="text-sm font-semibold mb-1">Most Targeted Devices</h3>
-              <p className="text-[10px] text-muted-foreground mb-4">Devices with the highest number of active findings</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                {topDevices.map((d, i) => (
-                  <div key={d.hw_addr} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-secondary/30 transition-colors">
-                    <span className="text-[10px] font-bold text-muted-foreground w-5 shrink-0">#{i + 1}</span>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-mono truncate">{d.hw_addr}</span>
-                        {d.ip_addr && <span className="text-xs text-muted-foreground">{d.ip_addr}</span>}
-                      </div>
-                      {d.vendor && <span className="text-[10px] text-muted-foreground">{d.vendor}</span>}
-                      <div className="h-1 bg-muted/50 rounded-full mt-1 overflow-hidden">
-                        <div className="h-full rounded-full bg-destructive/60" style={{ width: `${d.bar_width}%` }} />
-                      </div>
-                    </div>
-                    <Badge variant="secondary" className="text-xs shrink-0">{d.finding_count}</Badge>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Recent Findings preview */}
-          {incidents.length > 0 && (
-            <div className="rounded-xl bg-card border border-border p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold">Recent Findings</h3>
-                <button onClick={() => setActiveTab("findings")} className="text-xs text-primary hover:underline">
-                  View all {incidents.length} findings
-                </button>
-              </div>
-              <div className="space-y-2">
-                {incidents.slice(0, 5).map((incident) => (
-                  <div key={incident.id} className={cn("flex items-center gap-3 px-3 py-2 rounded-lg border border-border", SEVERITY_COLORS[incident.severity]?.bg)}>
-                    <SeverityBadge severity={incident.severity} />
-                    <span className="text-xs flex-1 truncate">{incident.summary}</span>
-                    <span className="text-[10px] font-mono text-muted-foreground">{incident.device_mac}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Empty state */}
-          {incidents.length === 0 && !stats && (
-            <div className="rounded-xl bg-card border border-border flex flex-col items-center justify-center py-16 text-muted-foreground">
-              <Shield size={32} className="mb-3" />
-              <p className="font-medium text-foreground">No detections yet</p>
-              <p className="text-xs mt-1">Start a capture to monitor network traffic for anomalies and threats.</p>
-            </div>
-          )}
-        </div>
+      {activeTab !== "exclusions" && !incidentData && <LoadState error={isError} retry={refetch} />}
+      {incidentData && isError && <p className="text-warning text-sm" role="status">Refresh failed. Showing the previous report.</p>}
+      {activeTab === "dashboard" && incidentData && (
+        <DetectionOverview incidents={incidents} labels={SUBTYPE_LABELS} open={openFindings} age={relativeTime} />
       )}
 
-      {/* ════════════════════════════════════════
-          Findings Tab — Accordion Cards
-         ════════════════════════════════════════ */}
-      {activeTab === "findings" && (() => {
+      {activeTab === "findings" && incidentData && (() => {
         // Filter incidents for the card list
         const allIncidents = incidents;
         const severityCounts = {
@@ -475,8 +294,9 @@ export default function ThreatDetection() {
           informational: allIncidents.filter(i => i.severity === "informational").length,
         };
 
-        // Apply filters — matching incidents stay visible, non-matching fade
         const matchesFilters = (i: Incident) => {
+          if (focus.host && i.device_mac !== focus.host) return false;
+          if (focus.id && i.id !== focus.id) return false;
           if (severityFilter !== "all" && i.severity !== severityFilter) return false;
           if (ruleFilter !== "all" && i.subtype !== ruleFilter) return false;
           return true;
@@ -486,7 +306,7 @@ export default function ThreatDetection() {
           if (!searchText) return true;
           const q = searchText.toLowerCase();
           return (
-            i.device_mac.toLowerCase().includes(q) ||
+            (i.device_mac ?? "").toLowerCase().includes(q) ||
             (i.device_ip ?? "").toLowerCase().includes(q) ||
             (i.manufacturer ?? "").toLowerCase().includes(q) ||
             i.summary.toLowerCase().includes(q) ||
@@ -494,25 +314,23 @@ export default function ThreatDetection() {
           );
         };
 
-        // Sort: matching cards first (newest first), then non-matching (faded, at bottom)
-        const sorted = [...allIncidents].sort((a, b) => {
-          const aMatch = matchesFilters(a) && matchesSearch(a);
-          const bMatch = matchesFilters(b) && matchesSearch(b);
-          if (aMatch !== bMatch) return aMatch ? -1 : 1;
-          return Date.parse(b.last_seen ?? "") - Date.parse(a.last_seen ?? "") ||
-            Number(Boolean(b.last_seen)) - Number(Boolean(a.last_seen));
-        });
-
-        const visibleCount = sorted.filter(i => matchesFilters(i) && matchesSearch(i)).length;
+        const sorted = allIncidents.filter(i => matchesFilters(i) && matchesSearch(i))
+          .sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+        const visibleCount = sorted.length;
 
         return (
         <div className="space-y-3">
+          {(focus.id || focus.host || severityFilter !== "all" || ruleFilter !== "all" || searchText) && (
+            <button className="break-all text-xs text-primary" onClick={() => openFindings({})}>
+              {focus.host ? focus.host + " · " : focus.id ? "Selected incident · " : ""}Reset filters
+            </button>
+          )}
           {/* Search bar */}
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="pl-9 h-9 text-sm"
-              placeholder="Search MAC, IP, vendor, hostname..."
+              placeholder="Search by MAC, IP, vendor or detection…"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
             />
@@ -526,6 +344,12 @@ export default function ThreatDetection() {
             )}
           </div>
 
+          <div className="flex h-1.5 gap-px overflow-hidden bg-muted" aria-label="Incidents by severity">
+            {(["threat", "suspicious", "informational"] as const).map(sev => (
+              <div key={sev} title={severityCounts[sev] + " " + sev}
+                style={{ flex: severityCounts[sev], backgroundColor: SEVERITY_COLORS[sev].chart }} />
+            ))}
+          </div>
           {/* Severity pills + Rule dropdown + Export */}
           <div className="flex items-center gap-2 flex-wrap">
             <button
@@ -589,7 +413,7 @@ export default function ThreatDetection() {
           {/* Results count + Show Resolved toggle */}
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">
-              Showing {visibleCount} of {allIncidents.length} finding{allIncidents.length !== 1 ? "s" : ""}
+              Showing {visibleCount} of {allIncidents.length} incident{allIncidents.length !== 1 ? "s" : ""}
             </span>
             <button
               onClick={() => setShowResolved(!showResolved)}
@@ -610,35 +434,30 @@ export default function ThreatDetection() {
               <div className="rounded-xl bg-card border border-border flex flex-col items-center justify-center py-16 text-muted-foreground">
                 <Shield size={32} className="mb-3" />
                 <p className="font-medium text-foreground">No findings</p>
-                <p className="text-xs mt-1">No detections have been recorded yet.</p>
+                <p className="text-xs mt-1">No incidents match the current view.</p>
               </div>
             )}
 
             {sorted.map((incident) => {
-              const isMatch = matchesFilters(incident) && matchesSearch(incident);
               const isExpanded = expandedIncidentId === incident.id;
               const colors = SEVERITY_COLORS[incident.severity] ?? SEVERITY_COLORS.informational;
-              const showExpanded = isMatch && isExpanded;
+              const showExpanded = isExpanded;
               const detail = detailCache[incident.id];
-              const isPending = pendingIds.has(incident.id);
               const isResolved = incident.status === "resolved" || incident.status === "false_positive";
 
-              // Hide cards that are pending resolve (undo window active)
-              if (isPending) return null;
 
               return (
                 <div
                   key={incident.id}
                   className={cn(
                     "transition-all duration-300",
-                    !isMatch && "opacity-[0.15] pointer-events-none",
                     isResolved && "opacity-60",
                   )}
                 >
                   {/* Collapsed card */}
-                  <div
+                  <button type="button" aria-expanded={isExpanded}
                     className={cn(
-                      "rounded-lg bg-card border cursor-pointer transition-colors",
+                      "w-full text-left bg-card border cursor-pointer transition-colors",
                       isExpanded ? "border-primary/40 shadow-md" : "border-border hover:border-primary/30 hover:shadow-sm",
                       colors.border, "border-l-[3px]"
                     )}
@@ -656,51 +475,32 @@ export default function ThreatDetection() {
                       }
                     }}
                   >
-                    <div className="px-4 py-3">
-                      {/* Line 1: severity badge + rule label + timestamp */}
-                      <div className="flex items-center gap-2">
+                    <div className="grid items-center grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 p-3 @[850px]:grid-cols-[8rem_minmax(0,1fr)_minmax(12rem,24%)_5rem] @[850px]:px-4">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <SeverityBadge severity={incident.severity} />
-                        <span className="text-sm font-semibold">
-                          {SUBTYPE_LABELS[incident.subtype] ?? incident.subtype}
-                        </span>
-                        <span className="ml-auto text-xs text-muted-foreground">
-                          {relativeTime(incident.last_seen)}
-                        </span>
-                        <ChevronDown
-                          size={16}
-                          className={cn(
-                            "text-muted-foreground transition-transform duration-200",
-                            isExpanded && "rotate-180"
-                          )}
-                        />
+                        {isResolved && <span className="text-xs text-muted-foreground capitalize">
+                          {incident.disposition?.replace(/_/g, " ") ?? "resolved"}
+                        </span>}
                       </div>
-
-                      {/* Line 2: device info */}
-                      <div className="flex items-center gap-2 mt-1.5 text-sm">
-                        {incident.manufacturer && (
-                          <span className="font-medium">{incident.manufacturer}</span>
-                        )}
-                        {incident.device_ip && (
-                          <span className="text-muted-foreground">{incident.device_ip}</span>
-                        )}
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {incident.device_mac}
-                        </span>
+                      <div className="min-w-0 col-span-full @[850px]:col-auto">
+                        <div className="text-sm font-semibold break-words">
+                          {SUBTYPE_LABELS[incident.subtype] ?? incident.subtype.replace(/_/g, " ")}
+                          {incident.alert_count > 1 && <span className="ml-2 text-xs text-muted-foreground font-normal">{incident.alert_count} alerts</span>}
+                        </div>
+                        <p className="text-xs leading-5 text-muted-foreground break-words line-clamp-2">{incident.summary}</p>
                       </div>
-
-                      {/* Line 3: finding message + resolved badge */}
-                      <div className="flex items-center gap-2 mt-1">
-                        <p className="text-xs text-muted-foreground truncate flex-1">
-                          {incident.summary}
-                        </p>
-                        {isResolved && (
-                          <Badge variant="outline" className="text-[10px] shrink-0 capitalize opacity-70">
-                            {incident.disposition?.replace("_", " ") ?? "resolved"}
-                          </Badge>
-                        )}
+                      <div className="min-w-0 col-span-full @[850px]:col-auto">
+                        <div className="text-sm truncate">{incident.manufacturer || incident.device_ip || "Unknown host"}</div>
+                        <div className="flex flex-wrap gap-x-2 font-mono text-[11px] text-muted-foreground break-all">
+                          {incident.manufacturer && incident.device_ip && <span>{incident.device_ip}</span>}
+                          <span>{incident.device_mac}</span>
+                        </div>
+                      </div>
+                      <div className="col-start-2 row-start-1 @[850px]:col-start-4 flex items-center gap-2 justify-end text-xs text-muted-foreground">
+                        {relativeTime(incident.last_seen)}<ChevronDown size={16} className={cn("transition-transform", isExpanded && "rotate-180")} />
                       </div>
                     </div>
-                  </div>
+                  </button>
 
                   {/* Expanded detail */}
                   {showExpanded && (
@@ -977,7 +777,7 @@ export default function ThreatDetection() {
                                           toast.success("Finding reopened");
                                           setExpandedIncidentId(null);
                                           queryClient.invalidateQueries({ queryKey: ["incidents"] });
-                                          queryClient.invalidateQueries({ queryKey: ["incident-stats"] });
+                                          queryClient.invalidateQueries({ queryKey: ["incident-timeline"] });
                                         }}
                                       >
                                         Reopen

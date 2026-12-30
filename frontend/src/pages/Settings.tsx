@@ -126,6 +126,7 @@ export default function Settings() {
 
   const { data: settings, isLoading } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
   const { data: dbInfo } = useQuery({ queryKey: ["db-info"], queryFn: fetchDbInfo });
+  const postgres = dbInfo?.backend === "postgresql";
 
   const [draft, setDraft] = useState<Partial<LeethaSettings>>({});
   const [restartRequired, setRestartRequired] = useState(false);
@@ -326,8 +327,8 @@ export default function Settings() {
                 <p className="text-xs text-muted-foreground">Controls how many workers process captured packets in parallel.</p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <SettingField label="Worker Count" hint="Number of background workers" type="number" value={merged.worker_count ?? ""} onChange={(v) => updateField("worker_count", Number(v))} />
-                <SettingField label="Sync Interval (days)" hint="Days between fingerprint source syncs" type="number" value={merged.sync_interval ?? ""} onChange={(v) => updateField("sync_interval", Number(v))} />
+                <SettingField label="Worker Count" hint="1–16 analysis workers. Restart to apply." type="number" value={merged.worker_count ?? ""} onChange={(v) => updateField("worker_count", Number(v))} />
+                <SettingField label="Sync Interval (days)" hint="Days between fingerprint source syncs" type="number" value={merged.sync_interval_days ?? ""} onChange={(v) => updateField("sync_interval_days", Number(v))} />
               </div>
             </div>
 
@@ -340,8 +341,20 @@ export default function Settings() {
                 <p className="text-xs text-muted-foreground">Tuning for how captured data is batched and flushed to the database.</p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <SettingField label="Batch Size" hint="Records per database batch write" type="number" value={merged.db_batch_size ?? ""} onChange={(v) => updateField("db_batch_size", Number(v))} />
-                <SettingField label="Flush Interval (s)" hint="Seconds between database flushes" type="number" value={merged.db_flush_interval ?? ""} onChange={(v) => updateField("db_flush_interval", Number(v))} step="0.01" />
+                <div className="flex items-center justify-between gap-4 rounded-lg bg-secondary/50 border border-border p-4 md:col-span-2">
+                  <div>
+                    <div className="text-sm font-medium">Automatically delete expired history</div>
+                    <div className="text-xs text-muted-foreground">Applies to existing and imported sightings by capture date. Back up your data before enabling.</div>
+                  </div>
+                  <Switch aria-label="Automatically delete expired history" checked={merged.retention_enabled ?? false} onCheckedChange={v => updateField("retention_enabled", v)} />
+                </div>
+                <SettingField label="Batch Size" hint="1–256 sightings per write. Restart to apply." type="number" value={merged.db_batch_size ?? ""} onChange={(v) => updateField("db_batch_size", Number(v))} />
+                <SettingField label="Flush Interval (s)" hint="0.01–30 seconds. Restart to apply." type="number" value={merged.db_flush_interval ?? ""} onChange={(v) => updateField("db_flush_interval", Number(v))} step="0.01" />
+                <SettingField label="Raw retention (days)" hint="Older sightings are pruned after aggregation" type="number" value={merged.retention_days ?? ""} onChange={v => updateField("retention_days", Number(v))} />
+                <SettingField label="Hourly history (days)" hint="Retention for protocol summaries" type="number" value={merged.summary_days ?? ""} onChange={v => updateField("summary_days", Number(v))} />
+                <SettingField label="Evidence lifetime (hours)" hint="Expires behavioral evidence on new observations. Restart to apply." type="number" value={merged.evidence_ttl_hours ?? ""} onChange={v => updateField("evidence_ttl_hours", Number(v))} />
+                {!postgres && <SettingField label="Database limit (MiB)" hint="0 disables the limit. Writes can fail at this size. Restart to apply." type="number" value={merged.database_limit_mb ?? ""} onChange={v => updateField("database_limit_mb", Number(v))} />}
+                <SettingField label="Minimum free disk (MiB)" hint="Warn when available space falls below this value" type="number" value={merged.min_disk_free_mb ?? ""} onChange={v => updateField("min_disk_free_mb", Number(v))} />
               </div>
             </div>
           </div>
@@ -397,10 +410,10 @@ export default function Settings() {
               {dbInfo && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <InfoCard icon={<Database size={16} />} label="Database Path" value={dbInfo.db_path} mono copyable />
+                    <InfoCard icon={<Database size={16} />} label={postgres ? "Storage backend" : "Database Path"} value={dbInfo.db_path} mono copyable />
                     <InfoCard icon={<HardDrive size={16} />} label="Database Size" value={`${formatBytes(dbInfo.db_size_bytes)}${dbInfo.wal_size_bytes ? ` (+${formatBytes(dbInfo.wal_size_bytes)} WAL)` : ""}`} />
-                    <InfoCard icon={<Settings2 size={16} />} label="Pages" value={`${dbInfo.page_count.toLocaleString()} pages (${formatBytes(dbInfo.page_size)} each)`} />
-                    <InfoCard icon={<Database size={16} />} label="Last Modified" value={dbInfo.last_modified ? new Date(dbInfo.last_modified * 1000).toLocaleString() : "Unknown"} />
+                    {!postgres && <InfoCard icon={<Settings2 size={16} />} label="Pages" value={`${dbInfo.page_count.toLocaleString()} pages (${formatBytes(dbInfo.page_size)} each)`} />}
+                    {!postgres && <InfoCard icon={<Database size={16} />} label="Last Modified" value={dbInfo.last_modified ? new Date(dbInfo.last_modified * 1000).toLocaleString() : "Unknown"} />}
                   </div>
                   {dbInfo.table_counts && (
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -418,6 +431,12 @@ export default function Settings() {
 
             <Separator />
 
+            {postgres ? (
+              <div className="space-y-2">
+                <h4 className="font-semibold text-sm">PostgreSQL administration</h4>
+                <p className="text-sm text-muted-foreground">Use pg_dump to back up the leetha schema. Run reports through a read-only PostgreSQL account.</p>
+              </div>
+            ) : <>
             {/* Export */}
             <div className="space-y-4">
               <div>
@@ -532,6 +551,7 @@ export default function Settings() {
 
             <Separator />
 
+            </>}
             {/* Danger Zone */}
             <div className="space-y-4 rounded-lg border border-destructive/30 bg-destructive/[0.03] p-5">
               <div>
@@ -850,7 +870,7 @@ function AppearanceTab() {
           ))}
         </div>
         <p className="text-[10px] text-muted-foreground">
-          Active: <span className="font-mono" style={{ color: `hsl(${appearance.accentColor})` }}>{ACCENT_PRESETS.find((p) => p.value === appearance.accentColor)?.name ?? "Custom"}</span>
+          Active: <span className="font-mono text-primary">{ACCENT_PRESETS.find((p) => p.value === appearance.accentColor)?.name ?? "Custom"}</span>
         </p>
       </div>
 

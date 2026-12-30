@@ -1,383 +1,168 @@
-import { type SVGProps } from "react";
+import { accent, face, pictogram, type IconProps } from "../../shared/Pictogram";
 
-type IconProps = SVGProps<SVGSVGElement> & { size?: number };
+export const IconRouter = pictogram(<>
+  <path fill={face} d="M2 15l3-4h14l3 4v6H2zM2 15h20M5 11V3m14 8V3" />
+  <path stroke={accent} d="M8 4h7m-2-2 2 2-2 2m3 2H9m2-2L9 8l2 2M5 18h2m2 0h2m2 0h2m2 0h2" />
+</>);
 
-function SvgBase({ size = 40, children, ...props }: IconProps & { children: React.ReactNode }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 40 40" fill="none" stroke="currentColor"
-      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" {...props}>
-      {children}
-    </svg>
-  );
-}
+export const IconSwitch = pictogram(<>
+  <path fill={face} d="M1.5 10l4-5h13l4 5v9h-21zM1.5 10h21" />
+  <path d="M7 10v8m5-8v8m5-8v8" />
+  <path stroke={accent} d="M3.5 14h2m3 0h2m3 0h2m3 0h2" />
+</>);
 
-export function IconRouter(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="6" y="18" width="28" height="14" rx="2" />
-      <line x1="12" y1="25" x2="14" y2="25" strokeWidth="2" />
-      <line x1="17" y1="25" x2="19" y2="25" strokeWidth="2" />
-      <circle cx="30" cy="25" r="1.5" fill="currentColor" />
-      <line x1="13" y1="18" x2="10" y2="8" />
-      <line x1="27" y1="18" x2="30" y2="8" />
-      <circle cx="10" cy="7" r="1.5" />
-      <circle cx="30" cy="7" r="1.5" />
-    </SvgBase>
-  );
-}
+export const IconAccessPoint = pictogram(<>
+  <path fill={face} d="M3 17l3-4h12l3 4v5H3zM3 17h18" />
+  <path stroke={accent} d="M3 6l5-4h8l5 4M6 8l3-2.5h6L18 8m-9 2.5L11 9h2l2 1.5M10.5 19.5h3" />
+</>);
 
-export function IconSwitch(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="4" y="14" width="32" height="12" rx="2" />
-      <line x1="10" y1="18" x2="10" y2="22" />
-      <line x1="14" y1="18" x2="14" y2="22" />
-      <line x1="18" y1="18" x2="18" y2="22" />
-      <line x1="22" y1="18" x2="22" y2="22" />
-      <line x1="26" y1="18" x2="26" y2="22" />
-      <line x1="30" y1="18" x2="30" y2="22" />
-      <circle cx="8" cy="20" r="1" fill="currentColor" />
-    </SvgBase>
-  );
-}
+export const IconFirewall = pictogram(<>
+  <path fill={face} d="M2 4h20v16H2zM2 8h20M2 12h20M2 16h20M8 4v4m8-4v4M5 8v4m8-4v4m6-4v4M8 12v4m8-4v4M5 16v4m8-4v4m6-4v4" />
+  <path fill={accent} stroke="none" d="M8.8 12.8h6.4v2.4H8.8z" />
+</>);
 
-export function IconAccessPoint(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <ellipse cx="20" cy="28" rx="10" ry="4" />
-      <path d="M10 28 Q10 20 20 16 Q30 20 30 28" />
-      <path d="M14 13 Q20 8 26 13" />
-      <path d="M11 10 Q20 3 29 10" />
-    </SvgBase>
-  );
-}
+export const IconServer = pictogram(<>
+  <path fill={face} d="M4 2h16v18H4zM4 8h16M4 14h16M5 22h3m8 0h3" />
+  <path d="M6.5 5h2m1.5 0h2m-5.5 6h2m1.5 0h2m-5.5 6h2m1.5 0h2" />
+  <path stroke={accent} strokeWidth="2" d="M15.5 5h2m-2 6h2m-2 6h2" />
+</>);
 
-export function IconFirewall(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <path d="M20 4 L34 10 L34 22 Q34 32 20 37 Q6 32 6 22 L6 10 Z" />
-      <line x1="6" y1="16" x2="34" y2="16" />
-      <line x1="6" y1="24" x2="34" y2="24" />
-      <line x1="20" y1="10" x2="20" y2="16" />
-      <line x1="13" y1="16" x2="13" y2="24" />
-      <line x1="27" y1="16" x2="27" y2="24" />
-      <line x1="20" y1="24" x2="20" y2="30" />
-    </SvgBase>
-  );
-}
+export const IconNAS = pictogram(<>
+  <path fill={face} d="M3 8l3-5h12l3 5v12H3zM3 8h18m-9 0v12M5 22h3m8 0h3" />
+  <path d="M5 17h5m4 0h5" />
+  <path stroke={accent} strokeWidth="2.5" d="M6 12h3m6 0h3" />
+</>);
 
-export function IconServer(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="8" y="4" width="24" height="10" rx="1" />
-      <rect x="8" y="16" width="24" height="10" rx="1" />
-      <rect x="8" y="28" width="24" height="8" rx="1" />
-      <circle cx="28" cy="9" r="1.5" fill="currentColor" />
-      <circle cx="28" cy="21" r="1.5" fill="currentColor" />
-      <circle cx="28" cy="32" r="1.5" fill="currentColor" />
-      <line x1="12" y1="9" x2="18" y2="9" />
-      <line x1="12" y1="21" x2="18" y2="21" />
-    </SvgBase>
-  );
-}
+export const IconWorkstation = pictogram(<>
+  <path stroke={accent} strokeWidth="2" d="M8 16v4" />
+  <path fill={face} d="M1.5 5H14v11H1.5zM4 20h8M17 4h5.5v16H17zM18.5 8H21" />
+  <path stroke={accent} strokeWidth="2" d="M18.5 16H21" />
+</>);
 
-export function IconWorkstation(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="6" y="4" width="28" height="20" rx="2" />
-      <rect x="10" y="7" width="20" height="14" rx="1" fill="currentColor" fillOpacity="0.1" />
-      <line x1="16" y1="24" x2="16" y2="30" />
-      <line x1="24" y1="24" x2="24" y2="30" />
-      <line x1="12" y1="30" x2="28" y2="30" />
-    </SvgBase>
-  );
-}
+export const IconVirtualMachine = pictogram(<>
+  <path fill={face} d="M2 7l10-5 10 5v10l-10 5-10-5z" />
+  <path stroke={accent} d="M2 7l10 5 10-5M12 12v10M7 4.5l10 5v5" />
+</>);
 
-export function IconLaptop(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="8" y="6" width="24" height="18" rx="2" />
-      <rect x="10" y="8" width="20" height="13" rx="1" fill="currentColor" fillOpacity="0.1" />
-      <path d="M4 28 L8 24 L32 24 L36 28 Z" />
-    </SvgBase>
-  );
-}
+export const IconLaptop = pictogram(<>
+  <path fill={face} d="M4 4h16v12l2 3v1H2v-1l2-3zM4 16h16" />
+  <path stroke={accent} d="M10 18h4" />
+</>);
 
-export function IconSmartphone(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="12" y="4" width="16" height="32" rx="3" />
-      <line x1="18" y1="7" x2="22" y2="7" />
-      <circle cx="20" cy="32" r="1.5" />
-      <rect x="14" y="10" width="12" height="18" rx="1" fill="currentColor" fillOpacity="0.1" />
-    </SvgBase>
-  );
-}
+export const IconSmartphone = pictogram(<>
+  <path fill={face} d="M6 3l1-1h10l1 1v18l-1 1H7l-1-1zM10 5h4" />
+  <path stroke={accent} strokeWidth="2" d="M10.5 19h3" />
+</>);
 
-export function IconTablet(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="8" y="4" width="24" height="32" rx="3" />
-      <circle cx="20" cy="32" r="1.5" />
-      <rect x="10" y="7" width="20" height="22" rx="1" fill="currentColor" fillOpacity="0.1" />
-    </SvgBase>
-  );
-}
+export const IconTablet = pictogram(<>
+  <path fill={face} d="M4 2h16v20H4zM4 17h16" />
+  <path stroke={accent} d="M10.5 19.5h3" />
+</>);
 
-export function IconSmartTV(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="4" y="6" width="32" height="20" rx="1" />
-      <rect x="6" y="8" width="28" height="16" rx="1" fill="currentColor" fillOpacity="0.1" />
-      <line x1="14" y1="26" x2="14" y2="32" />
-      <line x1="26" y1="26" x2="26" y2="32" />
-      <line x1="10" y1="32" x2="30" y2="32" />
-    </SvgBase>
-  );
-}
+export const IconSmartTV = pictogram(<>
+  <path fill={face} d="M2 4h20v13H2zM7 17l-3 4m13-4 3 4" />
+  <path stroke={accent} d="M10 14h4" />
+</>);
 
-export function IconSmartSpeaker(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <ellipse cx="20" cy="32" rx="10" ry="3" />
-      <path d="M10 32 L10 18 Q10 6 20 6 Q30 6 30 18 L30 32" />
-      <circle cx="20" cy="18" r="4" fill="currentColor" fillOpacity="0.15" />
-      <circle cx="20" cy="18" r="1.5" fill="currentColor" fillOpacity="0.3" />
-    </SvgBase>
-  );
-}
+export const IconSmartSpeaker = pictogram(<>
+  <path fill={face} d="M5 6l2-4h10l2 4v15H5zM5 6h14" />
+  <path stroke={accent} d="M8 10h8" />
+  <path d="M8 14h2m1 0h2m1 0h2m-8 3h2m1 0h2m1 0h2" />
+</>);
 
-export function IconPrinter(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="10" y="4" width="20" height="10" rx="1" />
-      <rect x="6" y="14" width="28" height="14" rx="2" />
-      <rect x="10" y="28" width="20" height="8" rx="1" />
-      <circle cx="28" cy="18" r="1.5" fill="currentColor" />
-    </SvgBase>
-  );
-}
+export const IconPrinter = pictogram(<>
+  <path fill={face} d="M6 8V2h12v6M2 8h20v10H2zM6 14h12v8H6zM9 18h6" />
+  <path stroke={accent} d="M16 11h3" />
+</>);
 
-export function IconCamera(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <circle cx="24" cy="20" r="6" />
-      <circle cx="24" cy="20" r="3" fill="currentColor" fillOpacity="0.2" />
-      <rect x="4" y="14" width="14" height="12" rx="2" />
-      <line x1="10" y1="14" x2="10" y2="8" />
-      <rect x="8" y="6" width="4" height="4" rx="1" />
-    </SvgBase>
-  );
-}
+export const IconCamera = pictogram(<>
+  <path fill={face} d="M2 7h5l2-3h6l2 3h5v13H2zM8 11l2-2h4l2 2v4l-2 2h-4l-2-2z" />
+  <path stroke={accent} strokeWidth="3" d="M10.5 13h3" />
+</>);
 
-export function IconNAS(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="8" y="4" width="24" height="32" rx="2" />
-      <rect x="11" y="8" width="18" height="8" rx="1" />
-      <rect x="11" y="19" width="18" height="8" rx="1" />
-      <line x1="20" y1="30" x2="20" y2="33" strokeWidth="2" />
-    </SvgBase>
-  );
-}
+export const IconIoT = pictogram(<>
+  <path fill={face} d="M5 7l2-2h10l2 2v10l-2 2H7l-2-2z" />
+  <path d="M8 1v4m4-4v4m4-4v4M8 19v4m4-4v4m4-4v4M1 8h4m-4 4h4m-4 4h4M19 8h4m-4 4h4m-4 4h4" />
+  <path stroke={accent} strokeWidth="6" d="M9 12h6" />
+</>);
 
-export function IconIoT(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <rect x="10" y="10" width="20" height="20" rx="2" />
-      <circle cx="20" cy="20" r="4" fill="currentColor" fillOpacity="0.15" />
-      <line x1="10" y1="16" x2="6" y2="16" />
-      <line x1="10" y1="24" x2="6" y2="24" />
-      <line x1="30" y1="16" x2="34" y2="16" />
-      <line x1="30" y1="24" x2="34" y2="24" />
-      <line x1="16" y1="10" x2="16" y2="6" />
-      <line x1="24" y1="10" x2="24" y2="6" />
-      <line x1="16" y1="30" x2="16" y2="34" />
-      <line x1="24" y1="30" x2="24" y2="34" />
-    </SvgBase>
-  );
-}
+export const IconSmartHome = pictogram(<>
+  <path fill={face} d="M4 10l8-7 8 7v11H4zM1 12l11-10 11 10" />
+  <path stroke={accent} d="M9 20v-7h6v7" />
+</>);
 
-export function IconSmartHome(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <path d="M6 20 L20 8 L34 20" />
-      <rect x="10" y="20" width="20" height="14" rx="1" />
-      <rect x="16" y="26" width="8" height="8" />
-      <path d="M26 14 Q30 10 34 14" />
-      <path d="M28 11 Q32 6 36 11" />
-    </SvgBase>
-  );
-}
+export const IconGameConsole = pictogram(<>
+  <path fill={face} d="M2 10l4-4h12l4 4v9h-4l-3-4H9l-3 4H2zM5 11h5M7.5 8.5v5" />
+  <path stroke={accent} strokeWidth="2" d="M14 12h2m1-3h2" />
+</>);
 
-export function IconGameConsole(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <path d="M8 16 Q4 16 4 22 Q4 28 8 28 L14 28 L16 24 L24 24 L26 28 L32 28 Q36 28 36 22 Q36 16 32 16 Z" />
-      <circle cx="12" cy="21" r="2" />
-      <circle cx="28" cy="21" r="1" fill="currentColor" />
-      <circle cx="31" cy="18" r="1" fill="currentColor" />
-    </SvgBase>
-  );
-}
+export const IconStreamingDevice = pictogram(<>
+  <path fill={face} d="M2 10l4-5h12l4 5v8H2zM2 10h20" />
+  <path fill={accent} stroke="none" d="M10 11.5l5 2.5-5 2.5z" />
+</>);
 
-export function IconStreamingDevice(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      <ellipse cx="20" cy="24" rx="12" ry="6" />
-      <ellipse cx="20" cy="22" rx="12" ry="6" fill="currentColor" fillOpacity="0.1" />
-      <circle cx="20" cy="22" r="3" />
-    </SvgBase>
-  );
-}
+export const IconThermostat = pictogram(<>
+  <path fill={face} d="M3 3h18v18H3zM14 8h4m-4 4h3m-3 4h4" />
+  <path stroke={accent} d="M9 6v9" />
+  <path stroke={accent} strokeWidth="4" d="M7 16h4" />
+</>);
 
-export function IconThermostat(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Round thermostat */}
-      <circle cx="20" cy="20" r="14" />
-      <circle cx="20" cy="20" r="11" fill="currentColor" fillOpacity="0.08" />
-      <path d="M20 12 L20 20" strokeWidth="2" />
-      <path d="M20 20 L26 16" strokeWidth="1.5" />
-      <circle cx="20" cy="20" r="2" fill="currentColor" />
-      <path d="M13 28 L15 26" />
-      <path d="M25 26 L27 28" />
-    </SvgBase>
-  );
-}
+export const IconDoorbell = pictogram(<>
+  <path fill={face} d="M6 2h12v20H6zM6 11h12M10 6.5h4" />
+  <path stroke={accent} d="M10 14.5h4v4h-4z" />
+</>);
 
-export function IconDoorbell(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Doorbell camera */}
-      <rect x="12" y="4" width="16" height="32" rx="8" />
-      <circle cx="20" cy="16" r="5" />
-      <circle cx="20" cy="16" r="2.5" fill="currentColor" fillOpacity="0.2" />
-      <circle cx="20" cy="28" r="2.5" fill="currentColor" fillOpacity="0.15" />
-    </SvgBase>
-  );
-}
+export const IconSmartLight = pictogram(<>
+  <path fill={face} d="M6 6l4-4h4l4 4v6l-3 4v2H9v-2l-3-4zM9 21h6" />
+  <path stroke={accent} d="M9 9l3 3 3-3m-3 3v4M1 9h3m16 0h3" />
+</>);
 
-export function IconSmartLight(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Light bulb */}
-      <path d="M15 24 Q10 18 10 14 Q10 6 20 6 Q30 6 30 14 Q30 18 25 24 Z" />
-      <rect x="15" y="24" width="10" height="4" rx="1" />
-      <rect x="16" y="28" width="8" height="3" rx="1" />
-      <line x1="16" y1="32" x2="24" y2="32" />
-      <path d="M17 14 Q20 10 23 14" fill="none" strokeWidth="1" opacity="0.4" />
-    </SvgBase>
-  );
-}
+export const IconSmartPlug = pictogram(<>
+  <path fill={face} d="M8 2v6m8-6v6M5 8h14v7l-4 4H9l-4-4zM12 19v4" />
+  <path stroke={accent} strokeWidth="2" d="M9 13h6" />
+</>);
 
-export function IconSmartPlug(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Power plug */}
-      <rect x="8" y="10" width="24" height="20" rx="4" />
-      <rect x="12" y="14" width="16" height="12" rx="2" fill="currentColor" fillOpacity="0.08" />
-      <circle cx="16" cy="20" r="2" />
-      <circle cx="24" cy="20" r="2" />
-      <line x1="20" y1="30" x2="20" y2="36" strokeWidth="2" />
-    </SvgBase>
-  );
-}
+export const IconSmartLock = pictogram(<>
+  <path fill={face} d="M4 10h16v11H4zM7 10V5l3-3h4l3 3v5" />
+  <path stroke={accent} strokeWidth="2.5" d="M12 13v5" />
+</>);
 
-export function IconSmartLock(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Padlock */}
-      <rect x="8" y="18" width="24" height="16" rx="3" />
-      <path d="M13 18 L13 12 Q13 4 20 4 Q27 4 27 12 L27 18" fill="none" />
-      <circle cx="20" cy="26" r="3" fill="currentColor" fillOpacity="0.2" />
-      <line x1="20" y1="27" x2="20" y2="30" strokeWidth="2" />
-    </SvgBase>
-  );
-}
+export const IconSmartDisplay = pictogram(<>
+  <path fill={face} d="M4 4h16l2 13H2zM5 17v3h14v-3" />
+  <path stroke={accent} d="M8 9h8m-8 4h5" />
+</>);
 
-export function IconSmartDisplay(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Tablet-like display on stand with speaker dots */}
-      <rect x="6" y="6" width="28" height="20" rx="2" />
-      <rect x="8" y="8" width="24" height="16" rx="1" fill="currentColor" fillOpacity="0.1" />
-      <line x1="20" y1="26" x2="20" y2="30" />
-      <line x1="14" y1="30" x2="26" y2="30" />
-      <circle cx="20" cy="33" r="1" fill="currentColor" fillOpacity="0.3" />
-      <circle cx="24" cy="33" r="1" fill="currentColor" fillOpacity="0.3" />
-      <circle cx="16" cy="33" r="1" fill="currentColor" fillOpacity="0.3" />
-    </SvgBase>
-  );
-}
+export const IconWearable = pictogram(<>
+  <path fill={face} d="M8 6V1h8v5M8 18v5h8v-5M5 6h14v12H5z" />
+  <path stroke={accent} d="M11 8v5h5" />
+</>);
 
-export function IconWearable(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Watch/wearable */}
-      <rect x="12" y="6" width="16" height="6" rx="2" />
-      <rect x="10" y="12" width="20" height="16" rx="4" />
-      <rect x="12" y="28" width="16" height="6" rx="2" />
-      <circle cx="20" cy="20" r="5" fill="currentColor" fillOpacity="0.1" />
-      <line x1="20" y1="17" x2="20" y2="20" strokeWidth="1.5" />
-      <line x1="20" y1="20" x2="23" y2="22" strokeWidth="1.5" />
-    </SvgBase>
-  );
-}
+export const IconVoipPhone = pictogram(<>
+  <path fill={face} d="M8 5h13v15H8zM3 3h5v18H3z" />
+  <path stroke={accent} strokeWidth="2" d="M11 9h7" />
+  <path d="M11 13h2m1 0h2m1 0h2m-8 3h2m1 0h2m1 0h2" />
+</>);
 
-export function IconVoipPhone(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Desk phone with handset */}
-      <rect x="8" y="14" width="24" height="18" rx="2" />
-      <rect x="11" y="17" width="10" height="6" rx="1" fill="currentColor" fillOpacity="0.1" />
-      <circle cx="26" cy="20" r="1.5" />
-      <circle cx="26" cy="25" r="1.5" />
-      <circle cx="22" cy="25" r="1.5" />
-      <path d="M10 14 Q8 8 12 6 L28 6 Q32 8 30 14" />
-    </SvgBase>
-  );
-}
+export const IconMeshRouter = pictogram(<>
+  <path d="M5 16l6-9m8 9-6-9M8 19h8" />
+  <path fill={face} d="M2 16h6v6H2zM16 16h6v6h-6zM9 2h6v6H9z" />
+  <path stroke={accent} strokeWidth="2" d="M11 5h2m-9 14h2m12 0h2" />
+</>);
 
-export function IconMeshRouter(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Mesh router puck with signal */}
-      <ellipse cx="20" cy="28" rx="12" ry="5" />
-      <path d="M8 28 L8 22 Q8 16 20 16 Q32 16 32 22 L32 28" />
-      <path d="M14 13 Q20 8 26 13" />
-      <path d="M11 10 Q20 3 29 10" />
-    </SvgBase>
-  );
-}
+export const IconInternet = pictogram(<>
+  <path fill={face} d="M8 2h8l6 6v8l-6 6H8l-6-6V8zM2 8h20M2 16h20" />
+  <path stroke={accent} d="M10 3L8 9v6l2 6m4-18 2 6v6l-2 6" />
+</>);
 
-export function IconInternet(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Cloud / Globe */}
-      <circle cx="20" cy="20" r="12" />
-      <ellipse cx="20" cy="20" rx="12" ry="5" />
-      <path d="M14 12 Q14 20 14 28" />
-      <path d="M26 12 Q26 20 26 28" />
-      <line x1="8" y1="20" x2="32" y2="20" />
-    </SvgBase>
-  );
-}
+export const IconUnknown = pictogram(<>
+  <path fill={face} d="M3 3h18v18H3z" />
+  <path stroke={accent} strokeWidth="2" d="M9 10V7h6v5h-3v2.5m0 1.5v2" />
+</>);
 
-export function IconUnknown(props: IconProps) {
-  return (
-    <SvgBase {...props}>
-      {/* Generic device — monitor with signal */}
-      <rect x="8" y="8" width="24" height="16" rx="2" />
-      <rect x="10" y="10" width="20" height="12" rx="1" fill="currentColor" fillOpacity="0.08" />
-      <line x1="16" y1="24" x2="16" y2="28" />
-      <line x1="24" y1="24" x2="24" y2="28" />
-      <line x1="12" y1="28" x2="28" y2="28" />
-      <path d="M26 13 Q29 10 32 13" fill="none" strokeWidth="1" opacity="0.4" />
-      <path d="M28 11 Q31 8 34 11" fill="none" strokeWidth="1" opacity="0.3" />
-    </SvgBase>
-  );
-}
+export const IconGroup = pictogram(<>
+  <path fill={face} d="M9 5.5V2h13v13h-3.5M5.5 9V5.5h13v13H15M2 9h13v13H2z" />
+  <path stroke={accent} strokeWidth="4" d="M6.5 15.5h4" />
+</>);
 
 export const DEVICE_ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
   // Infrastructure
@@ -391,6 +176,7 @@ export const DEVICE_ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
   // Compute
   server: IconServer,
   hypervisor: IconServer,
+  virtual_machine: IconVirtualMachine,
   container_host: IconServer,
   kubernetes_node: IconServer,
   container: IconServer,
@@ -409,6 +195,7 @@ export const DEVICE_ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
   tablet: IconTablet,
   // Entertainment
   smart_tv: IconSmartTV,
+  tv: IconSmartTV,
   smart_speaker: IconSmartSpeaker,
   smart_display: IconSmartDisplay,
   media_player: IconStreamingDevice,
@@ -424,6 +211,7 @@ export const DEVICE_ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
   nas: IconNAS,
   // IoT / Smart Home
   iot: IconIoT,
+  iot_device: IconIoT,
   smart_home: IconSmartHome,
   thermostat: IconThermostat,
   doorbell: IconDoorbell,
@@ -522,5 +310,6 @@ export const DEVICE_ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
 };
 
 export function getDeviceIcon(deviceType: string | null | undefined): React.ComponentType<IconProps> {
-  return DEVICE_ICON_MAP[deviceType ?? ""] ?? IconUnknown;
+  if (!deviceType || !Object.prototype.hasOwnProperty.call(DEVICE_ICON_MAP, deviceType)) return IconUnknown;
+  return DEVICE_ICON_MAP[deviceType] ?? IconUnknown;
 }

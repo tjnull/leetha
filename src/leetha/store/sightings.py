@@ -12,10 +12,12 @@ log = logging.getLogger(__name__)
 
 
 class SightingRepository:
-    def __init__(self, conn, write_lock=None, *, batch_size=1):
+    def __init__(self, conn, write_lock=None, *, batch_size=1, flush_interval=1.0, stats=None):
         self._conn = conn
         self._mu = write_lock or asyncio.Lock()
         self._batch_size = batch_size
+        self.stats = stats
+        self.flush_interval = flush_interval
         self._pending: list[tuple] = []
         self._last_flush = time.monotonic()
 
@@ -33,6 +35,17 @@ class SightingRepository:
                 timestamp TEXT NOT NULL,
                 src_ip TEXT,
                 dst_ip TEXT
+            )
+        """)
+        await self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS sighting_history (
+                hour TEXT NOT NULL, source TEXT NOT NULL, total INTEGER NOT NULL,
+                PRIMARY KEY(hour, source)
+            ) WITHOUT ROWID
+        """)
+        await self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS capture_offsets (
+                stream TEXT PRIMARY KEY, last_id INTEGER NOT NULL
             )
         """)
         # Typed columns avoid parsing every JSON payload whenever the dashboard
@@ -89,16 +102,27 @@ class SightingRepository:
         await self._conn.commit()
 
     async def record(self, sighting: Sighting) -> None:
-        src_ip = sighting.payload.get("src_ip")
+        src_ip = sighting.src_ip or sighting.payload.get("src_ip")
         dst_ip = sighting.payload.get("dst_ip") or sighting.payload.get("target_ip")
+        try:
+            row = (sighting.hw_addr, sighting.source,
+                   json.dumps(sighting.payload), json.dumps(sighting.analysis),
+                   sighting.certainty, sighting.interface, sighting.network,
+                   sighting.timestamp.isoformat(), src_ip, dst_ip)
+        except (ValueError, TypeError, OverflowError):
+            if self.stats:
+                self.stats.count("write_errors")
+                self.stats.count("storage_drops")
+            raise
         if len(self._pending) >= 256:
             self._pending.pop(0)
+            if self.stats:
+                self.stats.count("storage_drops")
             log.warning("sighting batch full after database write failure; discarding oldest sighting")
-        self._pending.append((sighting.hw_addr, sighting.source,
-                              json.dumps(sighting.payload), json.dumps(sighting.analysis),
-                              sighting.certainty, sighting.interface, sighting.network,
-                              sighting.timestamp.isoformat(), src_ip, dst_ip))
-        if len(self._pending) >= self._batch_size or time.monotonic() - self._last_flush >= 1:
+        self._pending.append(row)
+        if self.stats:
+            self.stats.pending = len(self._pending)
+        if len(self._pending) >= self._batch_size or time.monotonic() - self._last_flush >= self.flush_interval:
             await self.flush()
 
     async def flush(self) -> None:
@@ -108,20 +132,29 @@ class SightingRepository:
             if not self._pending:
                 return
             batch = self._pending[:]
+            started = time.monotonic()
             try:
                 await self._conn.execute("BEGIN IMMEDIATE")
-                await self._conn.executemany("""
-                    INSERT INTO sightings (hw_addr, source, payload, analysis,
-                                           certainty, interface, network, timestamp,
-                                           src_ip, dst_ip)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, batch)
+                if getattr(self._conn, "postgres", False) is True:
+                    await self._conn.copy_sightings(batch)
+                else:
+                    await self._conn.executemany("""
+                        INSERT INTO sightings (hw_addr, source, payload, analysis,
+                                               certainty, interface, network, timestamp,
+                                               src_ip, dst_ip)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, batch)
                 await self._conn.commit()
-            except Exception:
+            except BaseException:
+                if self.stats:
+                    self.stats.count("write_errors")
                 await self._conn.rollback()
                 raise
             del self._pending[:len(batch)]
             self._last_flush = time.monotonic()
+            if self.stats:
+                self.stats.pending = len(self._pending)
+                self.stats.count("recorded", len(batch), latency=(self._last_flush - started) * 1000)
 
     async def for_host(self, hw_addr: str, limit: int = 50) -> list[Sighting]:
         cursor = await self._conn.execute(
@@ -133,9 +166,9 @@ class SightingRepository:
     async def prune(self, max_per_mac: int = 100) -> int:
         """Delete old sightings per host, keeping the most recent *max_per_mac*."""
         sql = """
-        DELETE FROM sightings WHERE rowid IN (
-            SELECT rowid FROM (
-                SELECT rowid, ROW_NUMBER() OVER (
+        DELETE FROM sightings WHERE id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
                     PARTITION BY hw_addr ORDER BY timestamp DESC
                 ) AS rn FROM sightings
             ) WHERE rn > ?
@@ -150,6 +183,7 @@ class SightingRepository:
         return Sighting(
             hw_addr=row["hw_addr"],
             source=row["source"],
+            src_ip=row["src_ip"],
             payload=json.loads(row["payload"]) if row["payload"] else {},
             analysis=json.loads(row["analysis"]) if row["analysis"] else {},
             certainty=row["certainty"],

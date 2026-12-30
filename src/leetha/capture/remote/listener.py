@@ -164,8 +164,7 @@ async def start_sensor_listener(
                 def ingest_frames():
                     for frame in frames:
                         try:
-                            pkt = Ether(frame.packet)
-                            app.capture_engine._ingest(pkt, f"remote:{sensor_name}")
+                            session.ingest(app.capture_engine, frame)
                         except Exception:
                             log.debug("sensor %s: failed to parse frame", sensor_name,
                                       exc_info=True)

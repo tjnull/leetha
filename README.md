@@ -5,7 +5,7 @@
 ### Passive Network Fingerprinting and Analysis Engine
 
 [![CI](https://github.com/tjnull/leetha/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tjnull/leetha/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](https://github.com/tjnull/leetha/releases)
+[![Version](https://img.shields.io/badge/version-1.5.3-blue.svg)](https://github.com/tjnull/leetha/releases)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Tests](https://img.shields.io/badge/tests-850%20passing-brightgreen.svg)](#testing)
@@ -37,6 +37,7 @@
 - **Presence heartbeat** -- per-device offline-threshold sweeper emits `device_went_offline` / `device_came_online` findings when a host stops or resumes traffic.
 - **Inventory importers** -- extensible subsystem that ingests DHCP lease files (ISC dhcpd and dnsmasq formats) to pre-populate the device inventory; `passively_observed` flag suppresses noise until a live packet arrives. AES-GCM credential store for future importers needing secrets.
 - **Inventory integrations** -- Proxmox VE (nodes, VMs, LXC -- correlates captured MACs to named guests and their hypervisor), Zigbee2MQTT and Z-Wave JS (imports smart-home devices that never touch IP and are therefore invisible to passive capture)
+- **[Subnet map](docs/wiki/Web-Dashboard.md)** shows identified hosts, unclassified discoveries and addresses with no retained observations on each connected IPv4 or IPv6 network. Select an address to inspect the host without probing it. See the [desktop](docs/images/subnet-map.png) and [mobile](docs/images/subnet-map-mobile.png) previews with simulated devices.
 - **Topology export & sharing** -- server-rendered SVG of the network map, plus optional key-protected read-only share links for handing a map to someone without an account
 - **Auth & notifications** -- token-based API authentication with role-based access control; alert notifications via Apprise (Slack, email, webhooks, and 80+ services)
 
@@ -64,7 +65,7 @@ Capture Engine -----> Parser Chain (20 protocol parsers)
            +------------+------------+
            v            v            v
       Host Store   Finding Rules  Active Probes
-      (SQLite)     (8 rule types) (315 plugins)
+      (Store)      (8 rule types) (315 plugins)
            |
       Web Dashboard / Console / API
 ```
@@ -72,7 +73,7 @@ Capture Engine -----> Parser Chain (20 protocol parsers)
 1. **Capture** -- per-interface threads with BPF filters parse traffic through an ordered protocol chain
 2. **Process** -- registered processors extract evidence from captured packets
 3. **Fuse** -- verdict engine combines all evidence per host using weighted certainty and agreement boosting
-4. **Store** -- host identity, evidence chain, and findings persisted to SQLite with configurable retention
+4. **Store** -- host identity, evidence chain, and findings persisted to SQLite or PostgreSQL with configurable retention
 5. **Detect** -- finding rules evaluate each host for anomalies, spoofing, and identity drift
 6. **Probe** -- optional active probing sends protocol-specific requests for service confirmation
 
@@ -97,7 +98,7 @@ sudo $(which leetha) -i eth0
 sudo $(which leetha) -i eth0 -i wlan0
 ```
 
-Open `https://localhost` to view discovered devices in real-time.
+Open `https://localhost`. If prompted, [sign in with an access token](docs/wiki/Authentication.md#sign-in). Select an interface in **Adapters**, then check **Capture Health** for incoming packets. **Docs** opens the built-in guides at `/docs`.
 
 ## Installation
 
@@ -133,23 +134,21 @@ pipx install git+https://github.com/tjnull/leetha.git
 You only need the `bun run build` step above if you are **developing** the
 frontend.
 
-### Docker
-
-```bash
-# Build locally (includes frontend build)
-docker build -t leetha .
-docker run --net=host \
-  --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \
-  leetha --web
-```
-
-The Docker image exposes port 443 (HTTPS) by default. All three capabilities above are required: `NET_RAW` for packet capture, `NET_ADMIN` for promiscuous mode (and to satisfy the Python binary's baked-in file capabilities — exec fails with `Operation not permitted` without it), and `NET_BIND_SERVICE` for binding to port 443.
-
 ### Docker Compose
 
+Compose runs Leetha with a dedicated PostgreSQL 18 service. The database
+uses a private Unix socket and a persistent volume. It has no published port.
+On upgrade, stop old writers and back up `app-storage` first. Compose imports
+an existing `leetha.db` once and keeps the SQLite file for recovery.
+
 ```bash
-docker compose up -d
+docker compose up -d --build --wait
+docker compose exec leetha leetha db status
 ```
+
+For an existing external PostgreSQL database, use the standalone image
+with `-e LEETHA_DATABASE_URL`. Initialize or migrate the database first.
+See [storage and recovery](docs/wiki/Enterprise-Storage.md) for details.
 
 ### systemd service
 
@@ -189,10 +188,21 @@ Retrieve the admin token with:
 sudo cat /var/lib/leetha/admin-token
 ```
 
+### PostgreSQL storage
+
+The PostgreSQL driver ships with Leetha. For native installations, set
+`LEETHA_DATABASE_URL` for a dedicated database. Run `leetha db migrate --check`,
+stop all writers and run `leetha db migrate`. Save the connection string
+in `~/.leetha/postgres.dsn` (mode 0600) for future sessions. The environment
+variable takes precedence. Check the backend with `leetha db status`.
+Without either setting, standalone installations use SQLite.
+See [migration and recovery](docs/wiki/Enterprise-Storage.md) for cutover,
+backups and the separate multi-site archive mode.
+
 ### Inventory integrations
 
 Beyond passive capture, leetha can import devices from systems that already
-know about them. Configure these from **Sync → Inventory Sources** in the web
+know about them. Configure these from **Sources → Inventory Sources** in the web
 UI, or via the inventory API.
 
 | Importer | What it adds | Credentials |
@@ -242,11 +252,11 @@ WARNING+ records to stderr.
 Examples:
 
 ```bash
-# docker run: env vars + extra flags passed through to leetha
+# Export LEETHA_DATABASE_URL for an initialized database before using docker run.
 docker run --net=host \
   --cap-add=NET_RAW --cap-add=NET_ADMIN --cap-add=NET_BIND_SERVICE \
   -e LEETHA_PORT=8443 -e LEETHA_AUTH=on \
-  leetha --web
+  -e LEETHA_DATABASE_URL leetha --web
 
 # docker run: mount your own TLS cert/key
 docker run --net=host \
@@ -254,7 +264,7 @@ docker run --net=host \
   -v /etc/letsencrypt/live/example.com:/tls:ro \
   -e LEETHA_TLS_CERT=/tls/fullchain.pem \
   -e LEETHA_TLS_KEY=/tls/privkey.pem \
-  leetha --web
+  -e LEETHA_DATABASE_URL leetha --web
 
 # docker compose: override flags via `command:` (see commented examples
 # in docker-compose.yml)
@@ -309,7 +319,7 @@ docker run -d \
   --cap-add=NET_ADMIN \
   --cap-add=NET_BIND_SERVICE \
   -v leetha-data:/home/appuser/.leetha \
-  ghcr.io/tjnull/leetha:latest --web
+  -e LEETHA_DATABASE_URL ghcr.io/tjnull/leetha:latest --web
 ```
 
 ### macOS
@@ -446,7 +456,7 @@ src/leetha/
   patterns/              JSON pattern loader, compiled regex matching, category index
   rules/                 Finding rules (new_host auth-graded, identity shift, presence, ...)
   probe/                 315 active service identification plugins
-  store/                 Repository persistence; SQLite standalone backend
+  store/                 SQLite and PostgreSQL storage repositories
   inventory/             External inventory importers (scheduler, credentials, DHCP leases)
     base.py              BaseImporter + ImportedDevice dataclass
     registry.py          @register_importer decorator
@@ -477,9 +487,9 @@ src/leetha/
 | Packet dedup | TTL-based LRU cache (300s TTL, 50K entries) | Stable memory, no state loss |
 | Pattern matching | Pre-compiled regexes with category-indexed lookup | O(k) per match, not O(n) |
 | Evidence chains | Capped at 20 per source, 200 total per device | Bounded per host |
-| Database | SQLite WAL, time/host composite indexes, 7d sighting retention | Pruned periodically |
+| Database | SQLite WAL or PostgreSQL, time/host indexes | Optional retention |
 | Sync downloads | Streaming JSON parsers (ijson support) | O(item) memory, not O(file) |
-| Batch writes | Grouped SQLite transactions (50 ops, 100ms window) | Amortized I/O |
+| Batch writes | SQLite transactions or PostgreSQL COPY (50 ops, 100ms window) | Amortized I/O |
 
 ## Testing
 
@@ -495,24 +505,26 @@ PYTHONPATH=src python -m pytest spec/evidence/ -v
 
 ## Documentation
 
-See [docs/wiki/](docs/wiki/Home.md) for detailed guides:
+The [guide index](docs/wiki/Home.md) and the dashboard’s **Docs** page use the same Markdown files. Guides and screenshots ship with Leetha and can be read offline while the local dashboard is running.
 
-- [Getting Started](docs/wiki/Getting-Started.md)
-- [How It Works](docs/wiki/How-It-Works.md)
-- [Passive Network Discovery](docs/wiki/Passive-Network-Discovery.md)
-- [Active Probing](docs/wiki/Active-Probing.md)
-- [Fingerprint Sources](docs/wiki/Fingerprint-Sources.md)
-- [CLI Reference](docs/wiki/CLI-Reference.md)
-- [Web Dashboard](docs/wiki/Web-Dashboard.md)
-- [Device Authorization](docs/wiki/Device-Authorization.md)
-- [Custom Properties](docs/wiki/Custom-Properties.md)
-- [Presence Monitoring](docs/wiki/Presence-Monitoring.md)
-- [Inventory Sources](docs/wiki/Inventory-Sources.md)
-- [Remote Sensors](docs/wiki/Remote-Sensors.md)
-- [Memory Usage and Swap](docs/wiki/Memory-Usage.md)
-- [Enterprise Storage](docs/wiki/Enterprise-Storage.md)
-- [Attack Surface Analysis](docs/wiki/Attack-Surface-Analysis.md)
-- [Spoofing Detection](docs/wiki/Spoofing-Detection.md)
+| Task | Guide | Sample screen |
+| --- | --- | --- |
+| Install or refresh a local build | [Getting Started](docs/wiki/Getting-Started.md#install-from-a-checkout) · [CLI Reference](docs/wiki/CLI-Reference.md) | [Sign in](docs/images/login.png) |
+| Access the dashboard | [Authentication](docs/wiki/Authentication.md) · [Web Dashboard](docs/wiki/Web-Dashboard.md) | [Inventory](docs/images/host-inventory.png) |
+| Compare relationships and address coverage | [Topology](docs/wiki/Web-Dashboard.md#topology) · [Subnets](docs/wiki/Web-Dashboard.md#subnets) | [Grouped map](docs/images/topology-grouped.png) · [Subnet map](docs/images/subnet-map.png) |
+| Review incidents and affected hosts | [Detections](docs/wiki/Web-Dashboard.md#detections) · [Exposure](docs/wiki/Web-Dashboard.md#exposure) | [Detections](docs/images/detections.png) · [Exposure](docs/images/exposure.png) |
+| Inspect packets or load a recording | [Stream](docs/wiki/Web-Dashboard.md#stream) · [PCAP Import](docs/wiki/PCAP-Import.md) | [Stream](docs/images/stream.png) |
+| Check feed provenance and freshness | [Fingerprint Sources](docs/wiki/Fingerprint-Sources.md) · [Inventory Sources](docs/wiki/Inventory-Sources.md) | [Sources](docs/images/feeds.png) |
+
+[Preview Docs on desktop](docs/images/docs.png) · [Preview Docs on mobile](docs/images/docs-mobile.png)
+
+### Additional guides
+
+- [How It Works](docs/wiki/How-It-Works.md) · [Passive Network Discovery](docs/wiki/Passive-Network-Discovery.md) · [Active Probing](docs/wiki/Active-Probing.md)
+- [Device Authorization](docs/wiki/Device-Authorization.md) · [Custom Properties](docs/wiki/Custom-Properties.md) · [Presence Monitoring](docs/wiki/Presence-Monitoring.md)
+- [Interface Types and VPN Capture](docs/wiki/Interface-Types-VPN-Capture.md) · [Remote Sensors](docs/wiki/Remote-Sensors.md) · [Notifications](docs/wiki/Notifications.md)
+- [Memory Usage and Swap](docs/wiki/Memory-Usage.md) · [Enterprise Storage](docs/wiki/Enterprise-Storage.md)
+- [Attack Surface Analysis](docs/wiki/Attack-Surface-Analysis.md) · [Spoofing Detection](docs/wiki/Spoofing-Detection.md)
 
 ## Disclaimer
 

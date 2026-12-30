@@ -47,7 +47,12 @@ def get_web_shutdown_event() -> asyncio.Event:
     return _web_shutdown
 
 
-async def _next_event_or_shutdown(queue, shutdown: asyncio.Event):
+async def _client_disconnected(websocket):
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        pass
+
+
+async def _next_event_or_shutdown(queue, shutdown: asyncio.Event, disconnect=None):
     """Await the next event, or return None if shutdown is signalled first.
 
     Streaming endpoints block on ``queue.get()``, which never returns on a
@@ -60,9 +65,12 @@ async def _next_event_or_shutdown(queue, shutdown: asyncio.Event):
     get_task = asyncio.ensure_future(queue.get())
     stop_task = asyncio.ensure_future(shutdown.wait())
     try:
-        done, _ = await asyncio.wait(
-            {get_task, stop_task}, return_when=asyncio.FIRST_COMPLETED,
-        )
+        tasks = {get_task, stop_task}
+        if disconnect is not None:
+            tasks.add(disconnect)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if disconnect in done:
+            return None
         if get_task in done:
             return get_task.result()
         return None
@@ -148,7 +156,11 @@ async def lifespan(app: FastAPI):
     # Shutdown
     if app_instance and app_instance._running:
         try:
-            await app_instance.stop()
+            owner = getattr(app_instance, "_app_loop", None)
+            if owner and owner.is_running() and owner is not asyncio.get_running_loop():
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(app_instance.stop(), owner))
+            else:
+                await app_instance.stop()
         except Exception:
             pass
 
@@ -382,9 +394,10 @@ async def health():
 @fastapi_app.get("/metrics")
 async def prometheus_metrics():
     """Prometheus metrics endpoint — exempt from auth."""
-    from leetha.metrics import render_metrics
+    from leetha.metrics import capture_metrics, render_metrics
     from starlette.responses import Response
-    return Response(content=render_metrics(), media_type="text/plain; charset=utf-8")
+    metrics = capture_metrics(app_instance) if getattr(app_instance, "capture_stats", None) else render_metrics()
+    return Response(content=metrics, media_type="text/plain; charset=utf-8")
 
 
 
@@ -392,41 +405,12 @@ async def prometheus_metrics():
 # --- Wiki / Information pages ---
 
 def _find_wiki_dir() -> Path:
-    """Locate the docs/wiki directory, trying multiple strategies.
-
-    When running as ``sudo leetha --web`` the CWD may differ from the
-    project root, and ``__file__`` may resolve through symlinks.  We try
-    several paths to find the wiki markdown files.
-    """
-    candidates: list[Path] = []
-
-    # Strategy 1: Relative to this source file (src/leetha/ui/web/app.py)
-    # Walk up to project root: web/ → ui/ → leetha/ → src/ → root/
-    candidates.append(
-        Path(__file__).resolve().parent.parent.parent.parent.parent / "docs" / "wiki"
-    )
-
-    # Strategy 2: Relative to CWD
-    candidates.append(Path.cwd() / "docs" / "wiki")
-
-    # Strategy 3: Walk up from this file looking for docs/wiki
-    current = Path(__file__).resolve().parent
-    for _ in range(8):
-        candidates.append(current / "docs" / "wiki")
-        current = current.parent
-
-    # Strategy 4: Bundled inside the package (leetha/docs/wiki)
-    import leetha
-    pkg_root = Path(leetha.__file__).resolve().parent
-    candidates.append(pkg_root / "docs" / "wiki")
-
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate
-
-    # Fallback: return first candidate (will show "not found" per page)
-    logger.warning("Could not locate docs/wiki directory; searched %d paths", len(candidates))
-    return candidates[0]
+    """Use the wiki from this source checkout or installed distribution."""
+    package = Path(__file__).resolve().parents[2]
+    source = package.parent.parent / "docs" / "wiki"
+    if package.parent.name == "src" and source.is_dir():
+        return source
+    return package / "docs" / "wiki"
 
 
 _WIKI_DIR = _find_wiki_dir()
@@ -435,6 +419,8 @@ _WIKI_DIR = _find_wiki_dir()
 _WIKI_PAGES = [
     ("home", "Home.md", "Overview"),
     ("getting-started", "Getting-Started.md", "Getting Started"),
+    ("authentication", "Authentication.md", "Authentication"),
+    ("web-dashboard", "Web-Dashboard.md", "Web Dashboard"),
     ("how-it-works", "How-It-Works.md", "How It Works"),
     ("fingerprint-sources", "Fingerprint-Sources.md", "Fingerprint Sources"),
     ("passive-discovery", "Passive-Network-Discovery.md", "Passive Discovery"),
@@ -442,18 +428,16 @@ _WIKI_PAGES = [
     ("interface-types", "Interface-Types-VPN-Capture.md", "Interface Types & VPN"),
     ("attack-surface", "Attack-Surface-Analysis.md", "Attack Surface Analysis"),
     ("spoofing-detection", "Spoofing-Detection.md", "Spoofing Detection"),
-    ("web-dashboard", "Web-Dashboard.md", "Web Dashboard"),
-    ("cli-reference", "CLI-Reference.md", "CLI Reference"),
-    # These pages ship in the package but were missing from the registry,
-    # so the built-in docs viewer could not reach them.
     ("inventory-sources", "Inventory-Sources.md", "Inventory Sources"),
     ("device-authorization", "Device-Authorization.md", "Device Authorization"),
     ("custom-properties", "Custom-Properties.md", "Custom Properties"),
     ("presence-monitoring", "Presence-Monitoring.md", "Presence Monitoring"),
     ("pcap-import", "PCAP-Import.md", "PCAP Import"),
     ("remote-sensors", "Remote-Sensors.md", "Remote Sensors"),
-    ("authentication", "Authentication.md", "Authentication"),
     ("notifications", "Notifications.md", "Notifications"),
+    ("memory-usage", "Memory-Usage.md", "Memory Usage and Swap"),
+    ("enterprise-storage", "Enterprise-Storage.md", "Enterprise Storage"),
+    ("cli-reference", "CLI-Reference.md", "CLI Reference"),
 ]
 
 _WIKI_SLUG_MAP = {slug: (fn, title) for slug, fn, title in _WIKI_PAGES}
@@ -489,37 +473,29 @@ def _render_wiki_page(slug: str) -> tuple[str, str]:
 
     filename, title = entry
     filepath = _WIKI_DIR / filename
-    if not filepath.exists():
-        logger.warning("Wiki file not found: %s (wiki_dir=%s)", filepath, _WIKI_DIR)
-        return (
-            f"<p>Wiki file <code>{filename}</code> not found.</p>"
-            f"<p style='color:var(--text-tertiary);font-size:0.8rem;'>"
-            f"Searched: <code>{filepath}</code></p>",
-            title,
-        )
-
-    md_text = filepath.read_text(encoding="utf-8")
-
-    # Convert inter-wiki links: [Text](Getting-Started.md) → [Text](/info/getting-started)
-    import re
-    for s, fn, _ in _WIKI_PAGES:
-        md_text = re.sub(
-            rf'\]\({re.escape(fn)}\)',
-            f'](/info/{s})',
-            md_text,
-        )
+    if not filepath.is_file():
+        logger.warning("Missing documentation file: %s", filepath)
+        return "<p>Guide unavailable in this installation.</p>", title
 
     html = markdown.markdown(
-        md_text,
+        filepath.read_text(encoding="utf-8"),
         extensions=["tables", "fenced_code", "toc"],
     )
-    html = _sanitize_html(html)
-    return html, title
+    # Rewrite rendered links only. Preserve section fragments and code examples.
+    for target, name, _ in _WIKI_PAGES:
+        html = _re.sub(
+            rf'(<a href=")(?:\./)?{_re.escape(name)}(?=["#])',
+            rf'\1/docs/{target}',
+            html,
+        )
+    return _sanitize_html(html), title
 
 
 @fastapi_app.get("/api/wiki/{slug}")
 async def api_wiki_page(slug: str):
     """Return rendered wiki HTML content for the React frontend."""
+    if slug not in _WIKI_SLUG_MAP:
+        return JSONResponse(status_code=404, content={"error": "Guide not found."})
     content_html, page_title = _render_wiki_page(slug)
     return {"slug": slug, "title": page_title, "html": content_html}
 
@@ -534,12 +510,14 @@ async def api_wiki_pages():
 async def info_index(request: Request):
     """Redirect /info to the first wiki page."""
     from fastapi.responses import RedirectResponse
-    return RedirectResponse(url="/info/home", status_code=302)
+    return RedirectResponse(url="/docs/home", status_code=302)
 
 
 # --- Device Endpoints (moved to routers/devices.py) ---
 from leetha.ui.web.routers.devices import router as _devices_router
 fastapi_app.include_router(_devices_router)
+from leetha.ui.web.routers.subnets import router as _subnet_router
+fastapi_app.include_router(_subnet_router)
 
 from leetha.ui.web.routers.inventory import router as _inventory_router
 fastapi_app.include_router(_inventory_router)
@@ -1142,7 +1120,7 @@ async def get_capture_visibility():
             "LEFT JOIN verdicts v ON h.hw_addr = v.hw_addr "
             "LEFT JOIN sightings s ON h.hw_addr = s.hw_addr "
             "WHERE h.ip_addr IS NOT NULL "
-            "GROUP BY h.hw_addr"
+            "GROUP BY h.hw_addr, h.ip_addr, v.vendor, v.category, v.certainty, v.hostname"
         )
         raw_rows = await cursor.fetchall()
 
@@ -1258,7 +1236,7 @@ async def get_capture_health():
         # Protocol counts in last hour
         cursor = await conn.execute(
             "SELECT source, COUNT(*) as cnt FROM sightings "
-            "WHERE timestamp > datetime('now', '-1 hour') "
+            "WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 hour') "
             "GROUP BY source ORDER BY cnt DESC"
         )
         proto_rows = await cursor.fetchall()
@@ -1281,17 +1259,16 @@ async def get_capture_health():
         cursor = await conn.execute(
             "SELECT COUNT(*) FROM ("
             "  SELECT hw_addr, COUNT(DISTINCT source) as src_count FROM sightings "
-            "  GROUP BY hw_addr HAVING src_count >= 3"
-            ")"
+            "  GROUP BY hw_addr HAVING COUNT(DISTINCT source) >= 3"
+            ") AS rich_hosts"
         )
         row = await cursor.fetchone()
         rich_count = row[0] if row else 0
 
         # VLAN detection: devices seen on multiple subnets
         cursor = await conn.execute(
-            "SELECT hw_addr, GROUP_CONCAT(DISTINCT ip_addr) as ips FROM hosts "
-            "WHERE ip_addr IS NOT NULL GROUP BY hw_addr "
-            "HAVING COUNT(DISTINCT SUBSTR(ip_addr, 1, INSTR(ip_addr, '.') + INSTR(SUBSTR(ip_addr, INSTR(ip_addr, '.') + 1), '.'))) > 1"
+            "SELECT hw_addr FROM sightings WHERE network IS NOT NULL AND network != '' "
+            "GROUP BY hw_addr HAVING COUNT(DISTINCT network) > 1"
         )
         multi_subnet_rows = await cursor.fetchall()
         multi_subnet_devices = len(multi_subnet_rows)
@@ -1340,8 +1317,9 @@ async def _get_cached_attack_surface():
             from leetha.analysis.attack_surface import analyze_attack_surface
             _attack_surface_cache = await analyze_attack_surface(
                 app_instance.db, data_dir=data_dir, interface=interface)
-        except Exception:
-            _attack_surface_cache = {"findings": [], "chains": [], "summary": {}}
+        except Exception as exc:
+            logger.exception("Could not refresh the exposure report")
+            raise HTTPException(status_code=503, detail="Exposure report unavailable") from exc
         _attack_surface_cache_ts = now
     return _attack_surface_cache
 
@@ -2573,11 +2551,10 @@ async def api_activity_stats():
     """24-hour packet activity for dashboard timeline."""
     try:
         conn = app_instance.store.connection
-        cursor = await conn.execute(
-            "SELECT strftime('%H', timestamp, 'localtime') as hour, COUNT(*) as cnt "
-            "FROM sightings WHERE timestamp > datetime('now', '-24 hours') "
-            "GROUP BY hour ORDER BY hour"
-        )
+        from datetime import datetime
+        from leetha.store.maintenance import DAY_ACTIVITY, RAW_ACTIVITY
+        offset = datetime.now().astimezone().utcoffset()
+        cursor = await conn.execute(RAW_ACTIVITY if offset.total_seconds() % 3600 else DAY_ACTIVITY)
         rows = await cursor.fetchall()
         # Build 24-element array
         counts = [0] * 24
@@ -2627,11 +2604,8 @@ async def api_protocol_stats():
     """Protocol distribution for dashboard pie chart."""
     try:
         conn = app_instance.store.connection
-        cursor = await conn.execute(
-            "SELECT COALESCE(source, 'unknown') as proto, COUNT(*) as cnt "
-            "FROM sightings WHERE timestamp > datetime('now', '-24 hours') "
-            "GROUP BY proto ORDER BY cnt DESC LIMIT 15"
-        )
+        from leetha.store.maintenance import DAY_PROTOCOLS
+        cursor = await conn.execute(DAY_PROTOCOLS)
         rows = await cursor.fetchall()
         return {"protocols": [{"protocol": r[0], "count": r[1]} for r in rows]}
     except Exception:
@@ -2686,7 +2660,7 @@ async def api_alert_trend():
     try:
         cursor = await app_instance.store.connection.execute(
             "SELECT strftime('%H', timestamp, 'localtime') as hour, COUNT(*) as cnt "
-            "FROM findings WHERE timestamp > datetime('now', '-24 hours') "
+            "FROM findings WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') "
             "GROUP BY hour ORDER BY hour"
         )
         rows = await cursor.fetchall()
@@ -2709,7 +2683,7 @@ async def api_new_devices_timeline():
     try:
         cursor = await app_instance.store.connection.execute(
             "SELECT strftime('%H', discovered_at, 'localtime') as hour, COUNT(*) as cnt "
-            "FROM hosts WHERE discovered_at > datetime('now', '-24 hours') "
+            "FROM hosts WHERE discovered_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') "
             "GROUP BY hour ORDER BY hour"
         )
         rows = await cursor.fetchall()
@@ -2737,7 +2711,7 @@ async def api_top_connections():
             "  dst_ip AS dst, "
             "  COUNT(*) as cnt "
             "FROM sightings "
-            "WHERE timestamp > datetime('now', '-24 hours') "
+            "WHERE timestamp > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-24 hours') "
             "  AND src_ip IS NOT NULL "
             "  AND dst_ip IS NOT NULL "
             "GROUP BY src, dst "
@@ -3189,21 +3163,25 @@ async def api_import_pcap(file: UploadFile = File(...)):
     # Save to temp directory
     import_dir = Path(app_instance.config.data_dir) / "imports"
     import_dir.mkdir(parents=True, exist_ok=True)
-    dest = import_dir / filename
-
+    import tempfile
+    directory = tempfile.TemporaryDirectory(dir=import_dir)
+    dest = Path(directory.name) / filename
     try:
-        contents = await file.read()
-        if len(contents) > 500 * 1024 * 1024:
-            return JSONResponse(status_code=400, content={"error": "File too large (max 500 MB)"})
-        dest.write_bytes(contents)
+        total = 0
+        with dest.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > 500 * 1024 * 1024:
+                    break
+                await asyncio.to_thread(output.write, chunk)
+        err = ("File too large (max 500 MB)" if total > 500 * 1024 * 1024
+               else validate_pcap_file(dest))
+        if err:
+            directory.cleanup()
+            return JSONResponse(status_code=400, content={"error": err})
     except Exception as e:
+        directory.cleanup()
         return JSONResponse(status_code=500, content={"error": f"Upload failed: {e}"})
-
-    # Validate the saved file
-    err = validate_pcap_file(dest)
-    if err:
-        dest.unlink(missing_ok=True)
-        return JSONResponse(status_code=400, content={"error": err})
 
     # Process in background task
     async def _background_import():
@@ -3239,11 +3217,22 @@ async def api_import_pcap(file: UploadFile = File(...)):
                 except Exception:
                     pass
         finally:
-            dest.unlink(missing_ok=True)
+            directory.cleanup()
 
     asyncio.create_task(_background_import())
 
     return {"status": "importing", "filename": filename}
+
+
+@fastapi_app.get("/api/capture/history")
+async def capture_history(hours: int = 24):
+    """UTC hourly counts, updated by bounded background aggregation."""
+    cursor = await app_instance.store.connection.execute(
+        "SELECT hour, SUM(total) FROM sighting_history "
+        "WHERE hour >= strftime('%Y-%m-%dT%H','now',?) GROUP BY hour ORDER BY hour",
+        (f"-{max(1, min(hours, 2160)) - 1} hours",),
+    )
+    return [{"hour": row[0] + ":00:00Z", "count": row[1]} for row in await cursor.fetchall()]
 
 
 @fastapi_app.get("/api/capture/status")
@@ -3272,20 +3261,18 @@ async def api_capture_status():
     from leetha.capture.engine import _bpf_for_mode
     default_bpf = _bpf_for_mode("ethernet")
     active_bpf = ifaces[0]["bpf_filter"] if ifaces else default_bpf
-    rss_bytes = None
-    try:
-        with open("/proc/self/statm", encoding="ascii") as statm:
-            rss_bytes = int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-    except (OSError, ValueError, IndexError):
-        pass
+    from leetha.capture.health import runtime_status
+    status = runtime_status(app_instance)
     return {
+        **status,
         "running": engine.is_running,
-        "process_rss_bytes": rss_bytes,
         "pcap_buffer_bytes": engine._packet_buffer.bytes_used,
         "pcap_buffer_packets": len(engine._packet_buffer),
         "queue_depth": app_instance.packet_queue.qsize(),
         "queue_capacity": app_instance.packet_queue.maxsize,
-        "dropped_packets": engine.dropped_packets,
+        "dropped_packets": status["totals"].get("dropped", 0),
+        "processed_packets": app_instance.processed_packets,
+        "processing_errors": app_instance.processing_errors,
         "interfaces": ifaces,
         "default_bpf": default_bpf,
         "scapy_command": f"sniff(iface=[{', '.join(repr(i['name']) for i in ifaces)}], filter='{active_bpf}', prn=callback, store=0)" if ifaces else None,
@@ -3328,6 +3315,9 @@ async def api_sync_sources():
                 "url": s.url,
                 "source_type": s.source_type,
                 "description": s.description,
+                "publisher": s.publisher,
+                "provenance": s.provenance,
+                "refresh_days": s.refresh_days,
                 "freshness": read_feed_freshness(cache_dir / f"{CACHE_NAMES.get(s.name, s.name)}.json"),
             }
             for s in registry.list_sources()
@@ -3427,11 +3417,12 @@ async def websocket_endpoint(websocket: WebSocket):
             return
     await websocket.accept(subprotocol=accepted_subprotocol)
     events = app_instance.subscribe()
+    disconnect = asyncio.create_task(_client_disconnected(websocket))
     try:
         while True:
             # Race the queue against shutdown: on a quiet network get() never
             # returns, and uvicorn would wait on this connection forever.
-            event = await _next_event_or_shutdown(events, _web_shutdown)
+            event = await _next_event_or_shutdown(events, _web_shutdown, disconnect)
             if event is None:
                 break
             # Pass through import events directly
@@ -3524,9 +3515,12 @@ async def websocket_endpoint(websocket: WebSocket):
                 ] if matches else [],
             })
     except WebSocketDisconnect:
-        app_instance.unsubscribe(events)
+        pass
     except Exception:
         logger.warning("WebSocket /ws error", exc_info=True)
+    finally:
+        disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)
         app_instance.unsubscribe(events)
 
 
@@ -3555,11 +3549,12 @@ async def websocket_console(websocket: WebSocket):
             return
     await websocket.accept(subprotocol=accepted_subprotocol)
     events = app_instance.subscribe()
+    disconnect = asyncio.create_task(_client_disconnected(websocket))
     try:
         while True:
             # Race the queue against shutdown: on a quiet network get() never
             # returns, and uvicorn would wait on this connection forever.
-            event = await _next_event_or_shutdown(events, _web_shutdown)
+            event = await _next_event_or_shutdown(events, _web_shutdown, disconnect)
             if event is None:
                 break
             # Pass through import events directly
@@ -3665,9 +3660,12 @@ async def websocket_console(websocket: WebSocket):
                 ] if alerts_list else [],
             })
     except WebSocketDisconnect:
-        app_instance.unsubscribe(events)
+        pass
     except Exception:
         logger.warning("WebSocket /ws/console error", exc_info=True)
+    finally:
+        disconnect.cancel()
+        await asyncio.gather(disconnect, return_exceptions=True)
         app_instance.unsubscribe(events)
 
 
@@ -3739,6 +3737,10 @@ async def ws_remote_sensor(websocket: WebSocket):
                             "sensor %s reported %d interfaces",
                             sensor_name, len(ifaces),
                         )
+                    elif msg_type == "capture_status":
+                        session.set_state(payload.get("state", "idle"), payload.get("interfaces", []))
+                    elif msg_type == "heartbeat":
+                        session.update_heartbeat(payload.get("stats", {}))
                 except Exception:
                     pass
                 continue
@@ -3758,8 +3760,7 @@ async def ws_remote_sensor(websocket: WebSocket):
             def ingest_frames():
                 for frame in frames:
                     try:
-                        pkt = Ether(frame.packet)
-                        app_instance.capture_engine._ingest(pkt, f"remote:{sensor_name}")
+                        session.ingest(app_instance.capture_engine, frame)
                     except Exception:
                         logger.debug("failed to parse remote packet", exc_info=True)
 
@@ -3960,11 +3961,11 @@ if _dist_dir.exists():
 
     _SPA_PATHS = {
         "/", "/login", "/inventory", "/alerts", "/threats", "/detections", "/exposure",
-        "/stream", "/feeds", "/rules", "/adapters", "/settings", "/docs",
+        "/stream", "/feeds", "/rules", "/adapters", "/capture-health", "/settings", "/docs",
         # Legacy routes redirect to new paths via React Router
         "/devices", "/threat-detection", "/attack-surface",
         "/console", "/sync", "/patterns", "/interfaces",
-        "/topology",
+        "/topology", "/subnets",
     }
     _SPA_PREFIXES = ("/docs/", "/info/",)
 

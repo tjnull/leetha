@@ -30,9 +30,16 @@ class IdentityRepository:
         """)
         await self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_identities_mac ON identities(primary_mac)")
+        await self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_identities_last_seen ON identities(last_seen DESC)")
         await self._conn.commit()
 
     async def find_or_create(self, primary_mac: str) -> Identity:
+        # Even an ignored INSERT advances SQLite's AUTOINCREMENT sequence.
+        # Keep the conflict-safe insert for misses and concurrent discovery.
+        existing = await self.find_by_mac(primary_mac)
+        if existing is not None:
+            return existing
         now = datetime.now(timezone.utc)
         # INSERT OR IGNORE avoids TOCTOU race: if two workers try to create
         # the same identity simultaneously, the second INSERT is a no-op

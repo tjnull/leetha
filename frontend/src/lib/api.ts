@@ -412,7 +412,11 @@ export interface SourceInfo {
   url: string;
   source_type: string;
   description: string;
+  publisher?: string;
+  provenance?: string;
+  refresh_days?: number;
   freshness?: {
+    date_basis?: "file";
     last_synced_at: string;
     entry_count: number | null;
     upstream_etag: string | null;
@@ -439,6 +443,10 @@ export interface SyncProgressEvent {
 }
 
 // --- Sync / Validation endpoints ---
+
+export async function fetchVersion(): Promise<{ version: string }> {
+  return apiFetch("/api/version");
+}
 
 export async function fetchSyncSources(): Promise<{ sources: SourceInfo[] }> {
   return apiFetch("/api/sync/sources");
@@ -810,9 +818,15 @@ export interface LeethaSettings {
   web_tls: boolean;
   web_tls_cert: string;
   web_tls_key: string;
-  sync_interval: number;
+  sync_interval_days: number;
   worker_count: number;
   db_batch_size: number;
+  summary_days: number;
+  retention_enabled: boolean;
+  retention_days: number;
+  database_limit_mb: number;
+  min_disk_free_mb: number;
+  evidence_ttl_hours: number;
   db_flush_interval: number;
   bpf_filter: string;
   probe_enabled: boolean;
@@ -822,6 +836,7 @@ export interface LeethaSettings {
 }
 
 export interface DbInfo {
+  backend?: "sqlite" | "postgresql";
   db_path: string;
   db_size_bytes: number;
   wal_size_bytes: number;
@@ -914,15 +929,17 @@ export async function checkAuthStatus(): Promise<{ auth_enabled: boolean }> {
   return res.json();
 }
 
-export async function loginWithToken(token: string): Promise<{ valid: boolean; role: string }> {
+export async function loginWithToken(token: string): Promise<
+  { valid: true; role: string } | { valid: false; reason?: "starting" | "invalid" }
+> {
   const res = await fetch("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token }),
   });
-  if (!res.ok) {
-    throw new Error("Invalid token");
-  }
+  if (res.status === 401) return { valid: false, reason: "invalid" };
+  if (res.status === 503) return { valid: false, reason: "starting" };
+  if (!res.ok) throw new Error("Sign-in unavailable");
   return res.json();
 }
 
@@ -955,12 +972,14 @@ export async function revokeAuthToken(
   return apiFetch(`/api/auth/tokens/${tokenId}`, { method: "DELETE" });
 }
 
-export async function fetchTopology(): Promise<{
+export interface TopologyGraph {
   nodes: Array<{
     id: string; type: string; hostname: string | null; ip: string | null;
     manufacturer: string | null; confidence: number; subnet: string | null;
     is_gateway: boolean; is_infrastructure?: boolean; last_seen: string | null;
     os_family: string | null; tier?: string; parent_group?: string | null;
+    is_online?: boolean; is_self?: boolean; is_core_switch?: boolean;
+    connection_type?: string; all_ips?: string[] | null;
     label?: string; device_count?: number; infra_count?: number; client_count?: number;
   }>;
   edges: Array<{
@@ -968,7 +987,9 @@ export async function fetchTopology(): Promise<{
     packet_count?: number; port_id?: string;
   }>;
   subnets: string[];
-}> {
+}
+
+export async function fetchTopology(): Promise<TopologyGraph> {
   return apiFetch("/api/topology");
 }
 
@@ -1173,4 +1194,64 @@ export async function deleteBuildHistory(buildId: string): Promise<void> {
   await apiFetch(`/api/remote/build-history/${encodeURIComponent(buildId)}`, {
     method: "DELETE",
   });
+}
+
+export interface CaptureStatus {
+  running: boolean;
+  worker_alive: boolean;
+  analysis_workers: number;
+  queue_capacity: number;
+  queue_depth: number;
+  incoming_pps: number;
+  processed_pps: number;
+  recorded_pps: number;
+  drop_percent: number;
+  dropped_packets: number;
+  processed_packets: number;
+  processing_errors: number;
+  process_rss_bytes: number;
+  swap_used_bytes: number;
+  backend?: "sqlite" | "postgresql";
+  database_bytes: number;
+  wal_bytes: number;
+  database_limit_bytes: number;
+  free_bytes: number;
+  pending_sightings: number;
+  low_disk: boolean;
+  over_limit: boolean;
+  processing_ms: Record<string, number>;
+  write_ms: Record<string, number>;
+  totals: Record<string, number>;
+  sources: Record<string, Record<string, number>>;
+}
+
+export const fetchCaptureStatus = () => apiFetch<CaptureStatus>("/api/capture/status");
+export const fetchCaptureHistory = () =>
+  apiFetch<Array<{ hour: string; count: number }>>("/api/capture/history");
+
+export type AddressState = "identified" | "discovered" | "unseen" | "local" | "reserved";
+export interface SubnetCell {
+  ip: string;
+  suffix: string;
+  state: AddressState;
+  reserved: string | null;
+  hosts: {
+    mac: string; hostname: string | null; vendor: string | null; category: string | null;
+    platform: string | null; certainty: number | null; last_seen: string;
+    identified: boolean; inferred: boolean;
+  }[];
+}
+export interface SubnetReport {
+  networks: { interface: string; network: string; local: string[]; capturing: boolean }[];
+  selected?: number;
+  error?: string;
+  map?: {
+    capacity: string;
+    counts: { identified: number; discovered: number; local: number; unseen: string };
+    cells: SubnetCell[];
+    previous: string | null; next: string | null; blocks: string[]; focus: string | null;
+  };
+}
+export function fetchSubnets(params: URLSearchParams): Promise<SubnetReport> {
+  return apiFetch("/api/subnets?" + params.toString());
 }

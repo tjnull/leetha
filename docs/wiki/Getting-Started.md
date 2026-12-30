@@ -12,23 +12,19 @@ Leetha needs **Python 3.11+** for Python installations. On Windows, install Npca
 
 ## 2. Install the Package
 
-The recommended approach uses pipx for isolated installation:
+Install the dashboard and CLI together with pipx.
 
 ```bash
-pipx install leetha
-```
-
-Alternatively, install with pip into any Python environment:
-
-```bash
-pip install leetha
-```
-
-Confirm the binary is available:
-
-```bash
+pipx install git+https://github.com/tjnull/leetha.git
 leetha --version
+leetha check-bundle
 ```
+
+### Install from a checkout
+
+From the directory containing `pyproject.toml`, use `pipx install .` for a first install. To refresh an existing local installation after pulling changes, run `pipx install . --force`. Restart the dashboard process to load the new version.
+
+If pipx reports **this record has no preinstall history**, check how that environment was originally installed. If you never used `--preinstall` and `pipx reinstall --help` lists the option, run `pipx reinstall --assume-no-preinstalls leetha` and retry the local install. If you used preinstall packages, preserve the original requirements in the pipx snapshot. Avoid guessing when the history is unknown.
 
 On Windows, the released `.exe` includes Python. Verify its packaged resources before starting the dashboard:
 
@@ -47,7 +43,8 @@ On Windows, the released `.exe` includes Python. Verify its packaged resources b
 | websockets (>= 12.0) | Push-based device update delivery |
 | rich (>= 13.0) | CLI formatting and progress display |
 | aiohttp (>= 3.9) | Non-blocking HTTP for database synchronization |
-| aiosqlite (>= 0.19) | Async SQLite operations for the Store layer |
+| psycopg (>= 3.2) | PostgreSQL storage |
+| aiosqlite (>= 0.19) | Standalone SQLite support |
 | psutil (>= 5.9) | Adapter enumeration via scan_adapters |
 
 The React + shadcn/ui + Tailwind CSS frontend is pre-compiled and bundled in the package -- no Node.js toolchain is required.
@@ -56,7 +53,7 @@ The React + shadcn/ui + Tailwind CSS frontend is pre-compiled and bundled in the
 
 ## 3. Fetch Reference Databases (Optional)
 
-Leetha ships with built-in patterns under `patterns/data/`, but accuracy improves substantially with the full community databases:
+Leetha ships with built-in patterns. Syncing adds reference data for more devices and protocols.
 
 ```bash
 leetha sync
@@ -74,7 +71,7 @@ Grab a single source if bandwidth is limited:
 leetha sync --source p0f
 ```
 
-The first startup without running `sync` will still work -- Leetha uses its built-in pattern data and OUI tables -- but with reduced accuracy for DHCP fingerprinting, TLS identification, and device profile matching. Databases are automatically loaded on startup and available to all processors immediately.
+Open [Sources](Web-Dashboard.md#sources) to check which feeds have a local cache and when each was last refreshed. Leetha can start with its built-in data if you skip this step.
 
 Full details on each source: [Fingerprint Sources](Fingerprint-Sources.md).
 
@@ -97,37 +94,30 @@ Leetha provides three primary entry points. Pick whichever fits your workflow.
 ### Web Dashboard (recommended)
 
 ```bash
-leetha start web
+leetha --web
 ```
 
-Navigates to `https://localhost` -- a React single-page application with live device discovery, alert management, attack surface analysis, and database sync controls.
+Open `https://localhost` for the default port. To listen only on the local machine at a higher port, run `leetha --web --host 127.0.0.1 --port 9090` and open `https://127.0.0.1:9090`.
 
-See [Web Dashboard](Web-Dashboard.md) for a full tour.
+If the sign-in page appears, follow [Authentication](Authentication.md#sign-in). Open **Adapters** and enable capture on an authorized interface. Check **Capture Health** for incoming packets, then open **Inventory**. See the [Web Dashboard](Web-Dashboard.md) for a tour.
 
-#### First launch: "Leetha is starting"
+#### First launch
 
-The dashboard is served immediately, but leetha builds its fingerprint indexes
-in the background -- on a first run that takes a minute or two. Until it
-finishes you get a startup screen rather than the dashboard, and the API
-answers `503 {"status": "starting"}`.
-
-Nothing is being missed while you wait: packet capture is already running, and
-the dashboard opens on its own when the indexes are ready. Sign-in stays
-available throughout.
+While Leetha builds its fingerprint indexes, the dashboard may display **Leetha is starting** and some API requests may return HTTP 503. The page opens automatically when the backend is ready. Sign-in remains accessible during startup.
 
 #### Stopping the dashboard
 
 From the interactive console, **Ctrl+C** stops the web server and returns you
 to the `leetha>` prompt; a second **Ctrl+C** exits leetha. Started directly
-(`leetha start web`), one Ctrl+C shuts it down.
+(`leetha --web`), one Ctrl+C shuts it down.
 
 ### CLI Live Stream
 
 ```bash
-leetha start cli -i eth0                # observe packets on eth0
-leetha start cli --decode -i wlan0      # verbose protocol breakdown
-leetha start cli --filter mdns          # show only mDNS frames
-leetha start cli --filter mac=DE:AD     # match a MAC prefix
+leetha --live -i eth0                # observe packets on eth0
+leetha --live --decode -i wlan0      # verbose protocol breakdown
+leetha --live --filter mdns          # show only mDNS frames
+leetha --live --filter mac=DE:AD     # match a MAC prefix
 ```
 
 ### Interactive Console
@@ -153,11 +143,11 @@ leetha> exit          shut down
 
 ## 5. Specify Network Adapters
 
-Pass adapters with the `-i` flag (repeatable):
+Use the `-i` flag once per adapter.
 
 ```bash
-leetha start web -i enp3s0                    # one adapter
-leetha start web -i enp3s0 -i wlan0           # two adapters
+leetha --web -i enp3s0                    # one adapter
+leetha --web -i enp3s0 -i wlan0           # two adapters
 ```
 
 Each adapter specification supports an optional classification and display label:
@@ -202,7 +192,7 @@ Preferences are written to `~/.leetha/interfaces.json`.
 Leetha is passive by default. For deeper service enumeration, enable the `ServiceProbe` engine:
 
 ```bash
-leetha start web --probe -i eth0           # probe while capturing
+leetha --web --probe -i eth0           # probe while capturing
 leetha probe 10.10.14.5:443                # probe a single endpoint
 ```
 
@@ -212,7 +202,7 @@ The probe system loads 300+ `ServiceProbe` plugins. Each plugin opens a `Service
 
 ## 7. Configuration Reference
 
-Leetha uses two filesystem locations:
+Standalone installations use SQLite by default. Run `leetha db status` to check the active backend. See [Enterprise Storage](Enterprise-Storage.md) for PostgreSQL, Docker Compose and migration options.
 
 | Location | Default Path | Environment Variable | Purpose |
 |----------|-------------|----------------------|---------|
@@ -226,7 +216,7 @@ Leetha uses two filesystem locations:
 | `web_host` | `0.0.0.0` | Bind address for the React dashboard |
 | `web_port` | `443` | Port for the dashboard |
 | `web_tls` | `true` | Enable TLS (HTTPS). Use `--no-tls` to disable |
-| `worker_count` | `4` | Parallel packet processing workers |
+| `worker_count` | `1` | Packet processing workers. See [Memory Usage and Swap](Memory-Usage.md) before increasing this value. |
 | `db_batch_size` | `50` | Rows buffered before flushing to Store |
 | `db_flush_interval` | `0.1` | Flush cadence in seconds |
 | `sync_interval_days` | `7` | Days between automatic database refreshes |
@@ -241,13 +231,9 @@ Leetha uses two filesystem locations:
 
 ## 8. What to Expect on a New Network
 
-Leetha does **not** alert on the devices that were already there when you
-started it. While it is still discovering a network, every `new_host` finding
-is INFO -- so a fresh deployment on 200 hosts does not produce 200 warnings.
+During automatic learning, Leetha records newly observed unapproved hosts at INFO severity. This keeps an initial inventory of 200 hosts from producing 200 warnings.
 
-Once discovery goes quiet, leetha treats the network as learned, and a device
-appearing *after* that point is a genuine new arrival and grades WARNING.
-That transition happens on its own; there is no command to run.
+After the learning window closes, an unapproved device observed for the first time can trigger a WARNING. Check earlier coverage before concluding the device recently joined the network.
 
 ```bash
 leetha baseline status      # learning state, when it started, last new device
@@ -265,7 +251,7 @@ full model.
 
 ## 9. Running Leetha with sudo
 
-Packet capture needs root, so `sudo leetha` is a normal way to run it. Leetha
+Live capture requires packet capture privileges. On Linux this can be provided by root or `CAP_NET_RAW`. Leetha
 hands ownership of anything it writes back to the invoking user, so later
 unprivileged commands keep working.
 
