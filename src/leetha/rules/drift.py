@@ -51,8 +51,8 @@ class IdentityShiftRule(RuleBase):
             for k in stale:
                 del _last_fired[k]
 
-        last = _last_fired.get(host.hw_addr, 0)
-        if now - last < _COOLDOWN_SECONDS:
+        last = _last_fired.get(host.hw_addr)
+        if last is not None and now - last < _COOLDOWN_SECONDS:
             return None
 
         old_oui_vendor, old_oui_category = _oui_facets(existing)
@@ -129,8 +129,8 @@ class AddrConflictRule(RuleBase):
             for k in stale:
                 del _addr_conflict_last_fired[k]
 
-        last = _addr_conflict_last_fired.get(host.hw_addr, 0)
-        if now - last < _ADDR_CONFLICT_COOLDOWN:
+        last = _addr_conflict_last_fired.get(host.hw_addr)
+        if last is not None and now - last < _ADDR_CONFLICT_COOLDOWN:
             return None
 
         # Only consider recently-active hosts to avoid stale conflicts

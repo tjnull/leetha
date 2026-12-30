@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Allow the first identity shift or address conflict to trigger immediately on a newly booted system. Repeated findings still respect the five-minute cooldown.
 - Reload refreshed OUI assignments during capture and show registration provenance in device evidence.
 - Keep IEEE Registration Authority placeholders as registry evidence and repair saved vendor verdicts that used those placeholders.
 - Normalize OUI device types for gateway handling and preserve the existing cache when a refresh fails.

@@ -1,5 +1,5 @@
 """Tests for identity shift detection rule."""
-import sys
+from types import SimpleNamespace
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime, timedelta, timezone
@@ -15,18 +15,16 @@ def store():
     return s
 
 
-def _get_rule():
-    """Get IdentityShiftRule with cooldown disabled for testing.
+@pytest.fixture(autouse=True)
+def fresh_cooldowns(monkeypatch):
+    from leetha.rules import drift
+    monkeypatch.setattr(drift, "_last_fired", {})
+    monkeypatch.setattr(drift, "_addr_conflict_last_fired", {})
 
-    The module-level _last_fired dict survives importlib.reload() from
-    other test files, making cooldown state unpredictable. We set the
-    cooldown to 0 on the live module so all evaluate() calls fire.
-    """
-    import leetha.rules.drift
-    mod = sys.modules["leetha.rules.drift"]
-    mod._last_fired.clear()
-    mod._COOLDOWN_SECONDS = 0  # disable cooldown for tests
-    return mod.IdentityShiftRule()
+
+def _get_rule():
+    from leetha.rules.drift import IdentityShiftRule
+    return IdentityShiftRule()
 
 
 def _verdict(hw="aa:bb:cc:dd:ee:ff", category=None, vendor=None,
@@ -129,3 +127,25 @@ class TestIdentityShift:
         store.verdicts.find_by_addr = AsyncMock(return_value=None)
         result = await rule.evaluate(_host(), _verdict(category="laptop", certainty=80), store)
         assert result is None
+
+@pytest.mark.parametrize("rule_name", ["IdentityShiftRule", "AddrConflictRule"])
+async def test_cooldown_starts_with_first_finding(store, monkeypatch, rule_name):
+    from leetha.rules import drift
+
+    # A freshly booted machine can have a monotonic clock near zero.
+    clock = 0.0
+    monkeypatch.setattr(drift, "time", SimpleNamespace(monotonic=lambda: clock))
+    host = _host()
+    host.ip_addr = "192.0.2.1"
+    store.verdicts.find_by_addr.return_value = _verdict(vendor="Old")
+    conflict, dedup = AsyncMock(), AsyncMock()
+    conflict.fetchall.return_value = [("00:11:22:33:44:55",)]
+    dedup.fetchone.return_value = (0,)
+    store.connection.execute = AsyncMock(side_effect=[conflict, dedup, conflict, dedup])
+    rule = getattr(drift, rule_name)()
+    verdict = _verdict(vendor="New")
+    assert await rule.evaluate(host, verdict, store) is not None
+    clock = 299.0
+    assert await rule.evaluate(host, verdict, store) is None
+    clock = 300.0
+    assert await rule.evaluate(host, verdict, store) is not None
