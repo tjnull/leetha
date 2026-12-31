@@ -43,6 +43,13 @@ class SensorSession:
         packet = Ether(frame.packet)
         if frame.timestamp_ns > 0:
             packet.time = frame.timestamp_ns / 1_000_000_000
+            stats = getattr(getattr(engine, "_output", None), "stats", None)
+            if stats:
+                age = time.time_ns() - frame.timestamp_ns
+                if age < 0:
+                    stats.count("sensor_clock_ahead")
+                else:
+                    stats.observe("sensor_ms", age / 1_000_000)
         label = f"remote:{self.name}"
         # Zero is the original protocol's unspecified adapter.
         index = frame.interface_index

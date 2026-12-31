@@ -93,13 +93,6 @@ class NameResolutionProcessor(Processor):
                     raw={"query": query_name, "type": "ntp_server"},
                 ))
 
-        # Feed into behavioral profiler
-        try:
-            from leetha.rules.behavioral import _shared_tracker
-            _shared_tracker.record(packet.hw_addr, query_name, query_type)
-        except ImportError:
-            pass
-
         return evidence
 
     def _analyze_dns_answer(self, packet: CapturedPacket) -> list[Evidence]:

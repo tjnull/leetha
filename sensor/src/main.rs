@@ -3,7 +3,7 @@ mod embedded;
 mod protocol;
 
 use buffer::RingBuffer;
-use protocol::serialize_frame;
+use protocol::{frame_batch, serialize_frame};
 
 use clap::Parser;
 use log::{debug, error, info, warn, LevelFilter};
@@ -489,7 +489,8 @@ async fn connect_controlled(
         tokio::select! {
             // Forward captured packets
             Some(frame) = pkt_rx.recv() => {
-                write.send(Message::Binary(frame.into())).await?;
+                let batch = frame_batch(frame, &mut pkt_rx).await;
+                write.send(Message::Binary(batch.into())).await?;
             }
 
             // Handle control messages
@@ -682,7 +683,8 @@ async fn connect_legacy(
 
     // Stream live packets
     while let Some(frame) = rx.recv().await {
-        write.send(Message::Binary(frame.into())).await?;
+        let batch = frame_batch(frame, rx).await;
+        write.send(Message::Binary(batch.into())).await?;
     }
 
     Ok(())

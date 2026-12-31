@@ -19,7 +19,9 @@ from leetha.fingerprint.lookup import FingerprintLookup
 from leetha.fingerprint.oui import is_current_assignment
 from leetha.processors.registry import get_processor, get_all_processors
 from leetha.rules.registry import get_all_rules
-from leetha.rules.drift import IdentityShiftRule
+from leetha.rules.drift import AddrConflictRule, IdentityShiftRule
+from leetha.rules.discovery import LowCertaintyRule
+from leetha.rules.randomization import RandomizedAddrRule
 from leetha.store.models import Host, Sighting
 
 import ipaddress as _ipaddress
@@ -241,7 +243,24 @@ class Pipeline:
                 return True
         return False
 
-    async def process(self, packet: CapturedPacket, *, analyzed=None, context=None) -> tuple[Host, Verdict | None] | None:
+    async def flush_verdicts(self, pending):
+        """Collapse repeated refreshes only within one ordered capture batch."""
+        if not pending:
+            return
+        try:
+            await self.store.verdicts.upsert_batch(pending.values())
+        except Exception:
+            if self._stats:
+                self._stats.count("write_errors")
+            # These are idempotent upserts. Isolate failures to a single MAC.
+            for verdict in pending.values():
+                try:
+                    await self.store.verdicts.upsert(verdict)
+                except Exception:
+                    logger.exception("Unable to refresh verdict for %s", verdict.hw_addr)
+        pending.clear()
+
+    async def process(self, packet: CapturedPacket, *, analyzed=None, context=None, pending=None) -> tuple[Host, Verdict | None] | None:
         """Process a single captured packet through the full pipeline."""
         # Reject packets with invalid MAC addresses (e.g. TUN interfaces
         # where scapy returns the IP as packet.src instead of a MAC)
@@ -275,6 +294,8 @@ class Pipeline:
         if (existing_host and (packet.interface or "").startswith("pcap:")
                 and existing_host.last_active.timestamp() > observed.timestamp()):
             packet.historical = True
+            if context:
+                context.reusable = False
             await self.store.sightings.record(Sighting(
                 hw_addr=packet.hw_addr, source=protocol, payload=packet.fields,
                 analysis={"historical": True}, interface=packet.interface,
@@ -379,6 +400,12 @@ class Pipeline:
                             packet.interface or "")
                     except Exception:
                         logger.debug("Gateway RA hint callback failed for %s", packet.hw_addr, exc_info=True)
+
+        # The worker pool has separate address spaces. Update the tracker once
+        # here, after the historical-import guard and before evaluating rules.
+        if protocol == "dns" and packet.get("query_name"):
+            from leetha.rules.behavioral import _shared_tracker
+            _shared_tracker.record(packet.hw_addr, packet.get("query_name"), packet.get("query_type", 1))
 
         # 1. Find and run the registered processor.
         # NEVER return early here — the host upsert and sighting record
@@ -663,6 +690,8 @@ class Pipeline:
         )
         try:
             if not unchanged:
+                if context:
+                    context.reusable = False
                 await self.store.hosts.upsert(host)
         except Exception:
             if self._stats:
@@ -686,9 +715,30 @@ class Pipeline:
         # Write capped evidence back to prevent unbounded growth
         self._evidence_buffer[hw_addr] = list(verdict.evidence_chain)
 
+        labels = (verdict.category, verdict.vendor, verdict.platform, verdict.platform_version)
+        refresh = (pending is not None and context and not expired and unchanged
+                   and context.prior_labels == labels and host.disposition != "new"
+                   and (not verdict.hostname or verdict.hostname == context.hostname))
+        if not refresh and context:
+            context.reusable = False
+            if pending and hw_addr in pending:
+                # Rules comparing against the prior identity need the last
+                # refresh, including certainty and evidence, before a transition.
+                await self.flush_verdicts(pending)
+
         # 6. Evaluate finding rules BEFORE storing verdict
         #    so identity_shift can compare old vs new verdict
         for rule in self._rule_instances:
+            # Negative address checks and unresolved findings were read
+            # together for this batch. Changed or shared bindings always run
+            # the regular conflict rule against the latest committed state.
+            if context:
+                if isinstance(rule, AddrConflictRule) and context.sole_ip == host.ip_addr:
+                    continue
+                if isinstance(rule, RandomizedAddrRule) and context.randomized_finding:
+                    continue
+                if isinstance(rule, LowCertaintyRule) and context.low_certainty_finding:
+                    continue
             if context and isinstance(rule, IdentityShiftRule) and context.prior_labels == (
                     verdict.category, verdict.vendor, verdict.platform, verdict.platform_version):
                 # None of the four fields monitored by this rule changed.
@@ -713,7 +763,9 @@ class Pipeline:
         persisted = None
         # 8. Store verdict AFTER rules (so identity_shift sees the old verdict)
         try:
-            if expired:
+            if refresh:
+                pending[hw_addr] = verdict
+            elif expired:
                 await self.store.verdicts.upsert(verdict, clear_stale_hostname=True)
             else:
                 await self.store.verdicts.upsert(verdict)
@@ -1017,8 +1069,13 @@ class Pipeline:
             identity.last_seen = now
             await self.store.identities.update(identity)
 
+        if context:
+            context.identity = identity
+
         # Link host to identity if changed
         if identity.id is not None and identity.id != host.identity_id:
+            if context:
+                context.reusable = False
             try:
                 await self.store._conn.execute(
                     "UPDATE hosts SET identity_id = ? WHERE hw_addr = ?",

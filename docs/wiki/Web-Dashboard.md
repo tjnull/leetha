@@ -23,6 +23,8 @@ The **Discovery** filter distinguishes hosts first seen during learning from lat
 
 ## Topology
 
+The interactive map hides hosts last seen more than 30 days ago. Use **Show devices unseen for 30+ days** in the filters to include them again. This display setting preserves inventory, history and full topology exports.
+
 Use **Topology** (`/topology`) to follow relationships between hosts. Open **Map key** for the line styles. LLDP links come from neighbor reports, manual links are overrides and some links are inferred. A line alone cannot confirm a cable or current traffic.
 
 The collector matches addresses to the most specific connected prefix on a capture interface. It prefers the local default route when choosing a gateway. Offline devices, conflicting active owners of the same IP and stale bindings that no longer match a host's address are ineligible. Hover over a gateway to see the source.
@@ -110,6 +112,10 @@ framework.
 Open **Rules** (`/rules`) to review custom fingerprint patterns. Select a pattern type and use **Live Test** to check a proposed match. Use JSON import and export to move patterns between installations.
 
 ## Capture Health
+
+**DNS bursts by device** ranks the ten busiest senders by accepted queries in the last 60 seconds. Each bar spans one second. All rows share a scale so you can compare a burst with activity on quieter hosts. Shares use the total after duplicate filtering and queue admission. The chart keeps counts without retaining query names. The **Other senders** row groups excess devices when a second exceeds 1,024 distinct MACs.
+
+Compare **Remote frame age**, **Queue wait**, analysis and persistence timings to locate a growing delay. A sensor heartbeat reports send drops independently of collector queue drops. The Settings page accepts queue count, memory budget and adaptive worker settings. Restart the collector to apply them.
 
 Check **Capture Health** (`/capture-health`) for the processing queue, hourly sightings, resource use and inputs this session. A growing queue means processing is falling behind input. Compare drops and memory use with [Memory Usage and Swap](Memory-Usage.md). Stream counts only describe packets delivered to your browser.
 

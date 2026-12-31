@@ -37,14 +37,17 @@ impl RingBuffer {
         drained
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.frames.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
+    #[cfg(test)]
     pub fn bytes_used(&self) -> usize {
         self.current_bytes
     }

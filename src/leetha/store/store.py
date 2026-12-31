@@ -29,6 +29,10 @@ class CaptureContext:
     device_type: str | None
     prior_labels: tuple
     hostname: str | None
+    reusable: bool = True
+    sole_ip: str | None = None
+    randomized_finding: bool = False
+    low_certainty_finding: bool = False
 
 
 class Store:
@@ -128,12 +132,23 @@ class Store:
                 fix_ownership(journal)
 
     async def capture_context(self, mac: str) -> CaptureContext:
-        """Get the state for one PostgreSQL observation in one round trip."""
+        return (await self.capture_contexts([mac]))[mac]
+
+    async def capture_contexts(self, macs) -> dict[str, CaptureContext]:
+        """Read the next bounded FIFO batch in one PostgreSQL round trip."""
         cursor = await self.connection.execute("""
             SELECT row_to_json(h) AS host, row_to_json(i) AS identity,
                    row_to_json(s) AS snapshot, d.device_type,
-                   v.category, v.vendor, v.platform, v.platform_version, v.hostname
-            FROM (SELECT ?::text AS mac) AS input
+                   v.category, v.vendor, v.platform, v.platform_version, v.hostname, input.mac,
+                   CASE WHEN NOT EXISTS (
+                       SELECT 1 FROM hosts other WHERE other.ip_addr = h.ip_addr
+                         AND other.hw_addr <> h.hw_addr
+                   ) THEN h.ip_addr END,
+                   EXISTS (SELECT 1 FROM findings WHERE hw_addr = input.mac
+                           AND rule = 'randomized_addr' AND resolved = 0),
+                   EXISTS (SELECT 1 FROM findings WHERE hw_addr = input.mac
+                           AND rule = 'low_certainty' AND resolved = 0)
+            FROM unnest(?::text[]) AS input(mac)
             LEFT JOIN hosts h ON h.hw_addr = input.mac
             LEFT JOIN identities i ON i.id = h.identity_id
             LEFT JOIN devices d ON d.mac = input.mac
@@ -142,14 +157,16 @@ class Store:
                 SELECT * FROM fingerprint_snapshots WHERE hw_addr = input.mac
                 ORDER BY timestamp DESC, id DESC LIMIT 1
             ) s ON true
-        """, (mac,))
-        row = await cursor.fetchone()
-        return CaptureContext(
-            self.hosts._row_to_host(row[0]) if row[0] else None,
-            self.identities._row_to_identity(row[1]) if row[1] else None,
-            [row[2]] if row[2] else [],
-            row[3], row[4:8], row[8],
-        )
+        """, (list(dict.fromkeys(macs)),))
+        return {
+            row[9]: CaptureContext(
+                self.hosts._row_to_host(row[0]) if row[0] else None,
+                self.identities._row_to_identity(row[1]) if row[1] else None,
+                [row[2]] if row[2] else [],
+                row[3], row[4:8], row[8], sole_ip=row[10],
+                randomized_finding=row[11], low_certainty_finding=row[12],
+            ) for row in await cursor.fetchall()
+        }
 
     async def close(self):
         if self._conn:

@@ -16,9 +16,40 @@ pub fn serialize_frame(packet: &[u8], timestamp_ns: i64, iface_index: u32) -> Ve
     buf
 }
 
+/// The receiver already decodes concatenated length-prefixed frames.
+/// 32 frames at the 16 KiB snaplen fit within the 1 MiB message limit.
+pub async fn frame_batch(
+    mut first: Vec<u8>,
+    rx: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> Vec<u8> {
+    use tokio::time::{timeout_at, Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(2);
+    for _ in 1..32 {
+        match timeout_at(deadline, rx.recv()).await {
+            Ok(Some(next)) => first.extend_from_slice(&next),
+            _ => break,
+        }
+    }
+    first
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batch_preserves_headers_and_leaves_excess_queued() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(40);
+        let frames: Vec<_> = (0..33).map(|n| serialize_frame(&[n], n as i64, 1)).collect();
+        for frame in &frames[1..] {
+            tx.send(frame.clone()).await.unwrap();
+        }
+        let bytes = frame_batch(frames[0].clone(), &mut rx).await;
+        assert_eq!(bytes, frames[..32].concat());
+        assert_eq!(rx.try_recv().unwrap(), frames[32]);
+        let single = frame_batch(frames[0].clone(), &mut rx).await;
+        assert_eq!(single, frames[0]);
+    }
 
     #[test]
     fn test_serialize_frame_header_size() {

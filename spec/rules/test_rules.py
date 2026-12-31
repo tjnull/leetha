@@ -1,25 +1,9 @@
 """Tests for finding rules."""
 import pytest
 from unittest.mock import AsyncMock, MagicMock
-from leetha.rules.registry import get_rule, get_all_rules, clear_rule_registry
+from leetha.rules.registry import get_rule, get_all_rules
 from leetha.store.models import Host, Finding, FindingRule as FR, AlertSeverity
 from leetha.evidence.models import Verdict
-
-
-@pytest.fixture(autouse=True)
-def reload_rules():
-    clear_rule_registry()
-    import importlib
-    import leetha.rules.discovery
-    import leetha.rules.drift
-    import leetha.rules.anomaly
-    import leetha.rules.randomization
-    importlib.reload(leetha.rules.discovery)
-    importlib.reload(leetha.rules.drift)
-    importlib.reload(leetha.rules.anomaly)
-    importlib.reload(leetha.rules.randomization)
-    yield
-    clear_rule_registry()
 
 
 class TestRuleRegistry:
@@ -29,6 +13,7 @@ class TestRuleRegistry:
         assert "low_certainty" in rules
         assert "identity_shift" in rules
         assert "addr_conflict" in rules
+        assert "behavioral_drift" in rules
         # dhcp_anomaly and stale_source removed -- always returned None (dead code)
         assert "randomized_addr" in rules
 

@@ -10,6 +10,8 @@ def store():
     s = MagicMock()
     s.verdicts = AsyncMock()
     s.hosts = AsyncMock()
+    s.connection = AsyncMock()
+    s.connection.execute.return_value.fetchone.return_value = None
     return s
 
 

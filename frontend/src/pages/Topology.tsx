@@ -20,7 +20,7 @@ import { MapKey } from "@/components/topology/MapKey";
 import { TopologyEdge, type MapEdge } from "@/components/topology/TopologyEdge";
 import { deviceArtwork, MapIcon, MapIconFilter } from "@/components/topology/MapIcon";
 import { DeviceSearch, GroupDialog } from "@/components/topology/DeviceSearch";
-import { buildMap, deviceName, linkStyle, neighbourhood, type MapItem } from "@/components/topology/graph";
+import { buildMap, staleDevices, deviceName, linkStyle, neighbourhood, type MapItem } from "@/components/topology/graph";
 import { useMapActivity } from "@/components/topology/useMapActivity";
 import { useMapLayout } from "@/components/topology/useMapLayout";
 import {
@@ -78,7 +78,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   const queryClient = useQueryClient();
   const { theme } = useTheme();
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, dataUpdatedAt, isLoading, isError, refetch } = useQuery({
     queryKey: ["topology"],
     queryFn: fetchTopology,
     refetchInterval: 15000,
@@ -130,6 +130,8 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
   const shareRef = useRef<HTMLDivElement>(null);
 
   // Filters
+  const [showStale, setShowStale] = useState(false);
+  const stale = useMemo(() => staleDevices(data?.nodes ?? [], dataUpdatedAt || Date.now()), [data, dataUpdatedAt]);
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
   const [hiddenSubnets, setHiddenSubnets] = useState<Set<string>>(new Set());
 
@@ -138,7 +140,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
     x: number; y: number; childMac: string;
   } | null>(null);
 
-  const activeFilterCount = hiddenTypes.size + hiddenSubnets.size;
+  const activeFilterCount = hiddenTypes.size + hiddenSubnets.size + Number(!showStale && stale.size > 0);
 
   // Close filter dropdown when clicking outside
   useEffect(() => {
@@ -167,8 +169,8 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
 
   const subnets = useMemo(() => data?.subnets ?? [], [data]);
 
-  const map = useMemo(() => buildMap(data ?? emptyGraph, hiddenTypes, hiddenSubnets, grouped, focusId),
-    [data, hiddenTypes, hiddenSubnets, grouped, focusId]);
+  const map = useMemo(() => buildMap(data ?? emptyGraph, hiddenTypes, hiddenSubnets, grouped, focusId, showStale ? undefined : stale),
+    [data, hiddenTypes, hiddenSubnets, grouped, focusId, showStale, stale]);
   const recent = useMapActivity(map.items, subscribe);
   const { boxes, routes, onNodesChange, pending } = useMapLayout(map.items, map.drawn, horizontal);
   const items = useMemo(() => new Map(map.items.map(item => [item.id, item])), [map.items]);
@@ -323,6 +325,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
 
   const clearFilters = () => {
     setFocusId(null);
+    setShowStale(true);
     setHiddenTypes(new Set());
     setHiddenSubnets(new Set());
   };
@@ -493,6 +496,12 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
                 )}
               </div>
 
+              <label className="flex items-center gap-2 px-3 py-2 text-xs cursor-pointer">
+                <input type="checkbox" checked={showStale} onChange={() => {
+                  setShowStale(!showStale); setFocusId(null); setGroupId(null);
+                }} />
+                Show devices unseen for 30+ days ({stale.size})
+              </label>
               {/* Device Types */}
               <div className="px-1 mb-2">
                 <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider px-2 mb-1">
@@ -593,6 +602,9 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
         <span className="flex items-center gap-1.5"><span className="size-2 bg-success" />{online} online</span>
         <span className="flex items-center gap-1.5"><span className="size-2 bg-destructive" />{offline} offline</span>
         <span className="hidden @[420px]:inline">{map.links.length} links</span>
+        {!showStale && stale.size > 0 && <button className="text-primary hover:underline" onClick={() => setShowStale(true)}>
+          Show {stale.size} hidden for inactivity
+        </button>}
         <MapKey links={map.links} />
       </footer>
 

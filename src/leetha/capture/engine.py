@@ -477,11 +477,16 @@ class PacketCapture:
         try:
             self._output.put_nowait(item)
             return True
-        except (Full, RuntimeError):
+        except (Full, RuntimeError, ValueError) as exc:
             self.dropped_packets += 1
             stats = getattr(self._output, "stats", None)
             if stats:
                 stats.count("dropped", interface=item.interface or "unknown")
+                if isinstance(exc, Full):
+                    reason = str(exc) if str(exc) in {"device", "source", "memory"} else "capacity"
+                else:
+                    reason = "oversize" if isinstance(exc, ValueError) else "closed"
+                stats.count(f"dropped_{reason}")
             if dns_key is not None:
                 self._dns_dedup.forget(*dns_key)
             return False

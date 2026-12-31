@@ -43,29 +43,54 @@ class VerdictRepository:
         """)
         await self._conn.commit()
 
+    _INSERT = """
+        INSERT INTO verdicts (hw_addr, category, vendor, platform, platform_version,
+                              model, hostname, certainty, evidence_chain, computed_at)
+    """
+    _UPDATE = """
+        ON CONFLICT(hw_addr) DO UPDATE SET
+            category = excluded.category,
+            vendor = excluded.vendor,
+            platform = excluded.platform,
+            platform_version = excluded.platform_version,
+            model = excluded.model,
+            hostname = CASE WHEN ? THEN excluded.hostname
+                ELSE COALESCE(excluded.hostname, verdicts.hostname) END,
+            certainty = excluded.certainty,
+            evidence_chain = excluded.evidence_chain,
+            computed_at = excluded.computed_at
+    """
+    _UPSERT = _INSERT + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" + _UPDATE
+    _PG_BATCH = _INSERT + """
+        SELECT * FROM unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[],
+                             ?::text[], ?::text[], ?::bigint[], ?::text[], ?::text[])
+    """ + _UPDATE
+
+    @staticmethod
+    def _params(verdict, clear_stale_hostname=False):
+        return (verdict.hw_addr, verdict.category, verdict.vendor,
+                verdict.platform, verdict.platform_version, verdict.model,
+                verdict.hostname, verdict.certainty, _encode_chain(verdict.evidence_chain),
+                verdict.computed_at.isoformat(), clear_stale_hostname)
+
     async def upsert(self, verdict: Verdict, *, clear_stale_hostname=False) -> None:
-        chain_json = _encode_chain(verdict.evidence_chain)
+        params = self._params(verdict, clear_stale_hostname)
         async with self._mu:
-            await self._conn.execute("""
-                INSERT INTO verdicts (hw_addr, category, vendor, platform,
-                                      platform_version, model, hostname,
-                                      certainty, evidence_chain, computed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(hw_addr) DO UPDATE SET
-                    category = excluded.category,
-                    vendor = excluded.vendor,
-                    platform = excluded.platform,
-                    platform_version = excluded.platform_version,
-                    model = excluded.model,
-                    hostname = CASE WHEN ? THEN excluded.hostname
-                        ELSE COALESCE(excluded.hostname, verdicts.hostname) END,
-                    certainty = excluded.certainty,
-                    evidence_chain = excluded.evidence_chain,
-                    computed_at = excluded.computed_at
-            """, (verdict.hw_addr, verdict.category, verdict.vendor,
-                  verdict.platform, verdict.platform_version, verdict.model,
-                  verdict.hostname, verdict.certainty, chain_json,
-                  verdict.computed_at.isoformat(), clear_stale_hostname))
+            await self._conn.execute(self._UPSERT, params)
+            await self._conn.commit()
+
+    async def upsert_batch(self, verdicts):
+        rows = [self._params(v) for v in verdicts]
+        if not rows:
+            return
+        async with self._mu:
+            if getattr(self._conn, "postgres", False):
+                # One row per MAC. Expiry and label transitions use upsert()
+                # immediately, so none of these refreshes clears a hostname.
+                columns = [list(column) for column in zip(*rows)]
+                await self._conn.execute(self._PG_BATCH, (*columns[:-1], False))
+            else:
+                await self._conn.executemany(self._UPSERT, rows)
             await self._conn.commit()
 
     async def repair_oui_placeholders(self) -> None:

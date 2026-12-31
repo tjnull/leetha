@@ -87,6 +87,7 @@ async def test_upload_sensor_drain_and_dashboard(cfg, sample, monkeypatch, worke
             assert status["worker_alive"] and status["analysis_workers"] == workers
             assert status["sources"]["remote:branch:eth1"]["processed"] == 1
             assert status["processing_errors"] == status["dropped_packets"] == 0
+            assert status["stage_ms"]["sensor_ms"]["p95"] >= 7_200_000
             assert status["processing_ms"]["p95"] > 0
             assert status["write_ms"]["p50"] > 0
             assert not status["totals"].get("pool_failures")
@@ -98,6 +99,11 @@ async def test_upload_sensor_drain_and_dashboard(cfg, sample, monkeypatch, worke
             assert "leetha_capture_recorded_total 10.0" in metrics
             assert "remote:branch" not in metrics
             assert (await client.put("/api/settings", json={"worker_count": 0})).status_code == 422
+            settings = {"adaptive_workers": True, "capture_queue_size": 16384, "capture_queue_mb": 128}
+            saved = await client.put("/api/settings", json=settings)
+            assert saved.status_code == 200
+            assert settings.items() <= saved.json().items()
+            assert app.packet_queue.maxsize == 8192  # takes effect after restart
             for i in range(31):
                 app.capture_engine._enqueue(CapturedPacket("ip_observed", MAC, IP_ADDR,
                                                            fields={"sequence": i}))

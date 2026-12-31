@@ -73,19 +73,23 @@ def capture_metrics(app) -> bytes:
     for key in ("incoming_pps", "processed_pps", "recorded_pps", "drop_percent",
                 "process_rss_bytes", "swap_used_bytes", "database_bytes", "wal_bytes",
                 "free_bytes", "low_disk", "over_limit", "pending_sightings",
-                "worker_alive", "analysis_workers"):
+                "worker_alive", "analysis_workers", "active_workers", "peak_queue",
+                "queue_bytes", "queue_limit_bytes", "persistence_depth", "dns_total"):
         Gauge(f"leetha_capture_{key}", key, registry=gauges).set(data[key])
     for key, value in (("queue_depth", app.packet_queue.qsize()),
                        ("queue_capacity", app.packet_queue.maxsize),
                        ("processing_errors", app.processing_errors)):
         Gauge(f"leetha_capture_{key}", key, registry=gauges).set(value)
     for key in ("accepted", "dropped", "processed", "recorded", "write_errors",
+                "dropped_capacity", "dropped_memory", "dropped_device", "dropped_source",
+                "dropped_oversize", "dropped_closed", "sensor_clock_ahead",
                 "storage_drops", "worker_restarts", "pool_failures", "shutdown_pending",
                 "exported", "export_errors", "maintenance_errors"):
         Gauge(f"leetha_capture_{key}_total", key, registry=gauges).set(data["totals"].get(key, 0))
-    for key in ("processing_ms", "write_ms"):
+    for key, percentiles in {"processing_ms": data["processing_ms"],
+                             "write_ms": data["write_ms"], **data["stage_ms"]}.items():
         latency = Gauge(f"leetha_capture_{key}", key, ["percentile"], registry=gauges)
-        for percentile, value in data[key].items():
+        for percentile, value in percentiles.items():
             latency.labels(percentile).set(value)
     # /metrics is public. Do not expose SSH usernames, device names or upload paths.
     import hashlib
@@ -95,4 +99,8 @@ def capture_metrics(app) -> bytes:
         label = hashlib.sha256(name.encode()).hexdigest()[:12]
         for stage, value in counts.items():
             sources.labels(label, stage).set(value)
+    sensor_drops = Gauge("leetha_capture_sensor_send_drops", "Last heartbeat send drops",
+                         ["source_id"], registry=gauges)
+    for name, count in data["sensor_drops"].items():
+        sensor_drops.labels(hashlib.sha256(name.encode()).hexdigest()[:12]).set(count)
     return render_metrics() + generate_latest(gauges)

@@ -261,3 +261,48 @@ async def test_atomic_cutover_and_capture(destination, tmp_path, monkeypatch, ca
         await app.stop()
     assert cfg.db_path.read_bytes() == before
     assert not errors
+
+
+async def test_capture_batch_preserves_hostname_and_detects_reassigned_ip(destination, tmp_path, monkeypatch):
+    from leetha.capture.remote import listener
+    from leetha.evidence.models import Verdict
+    from leetha.rules import drift
+
+    await bootstrap(destination)
+    cfg = LeethaConfig(data_dir=tmp_path, cache_dir=tmp_path / "cache")
+    monkeypatch.setattr("leetha.config._config", cfg)
+    monkeypatch.setenv("LEETHA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEETHA_DATABASE_URL", destination)
+    monkeypatch.setattr(listener, "start_sensor_listener", AsyncMock())
+    monkeypatch.setattr(listener, "stop_sensor_listener", AsyncMock())
+    monkeypatch.setattr(drift, "_addr_conflict_last_fired", {})
+    peer, ip = "00:11:22:33:44:66", "192.0.2.22"
+    store = Store(cfg.db_path)
+    await store.initialize()
+    try:
+        await store.hosts.upsert(Host(hw_addr=MAC, ip_addr=ip))
+        await store.hosts.upsert(Host(hw_addr=peer, ip_addr="192.0.2.33"))
+        await store.verdicts.upsert(Verdict(MAC, hostname="keep"))
+        await store.verdicts.upsert_batch([Verdict(MAC, certainty=50), Verdict(peer, hostname="peer")])
+        records = await store.capture_contexts([MAC, peer, MAC])
+        assert records[MAC].sole_ip == ip and records[MAC].hostname == "keep"
+        assert records[peer].hostname == "peer"
+        assert (await store.verdicts.find_by_addr(MAC)).certainty == 50
+    finally:
+        await store.close()
+
+    app = LeethaApp()
+    # The first frame makes the second host's prefetched unique IP stale.
+    for mac in (peer, MAC):
+        assert app.capture_engine._enqueue(CapturedPacket("dns", mac, ip, fields={"query_name": "a.ring.com"}))
+    await app.start()
+    try:
+        async with asyncio.timeout(15):
+            while app.packet_queue.unfinished_tasks:
+                await asyncio.sleep(.01)
+        assert not app.processing_errors
+        assert (await app.store.capture_context(MAC)).sole_ip is None
+        conflicts = {f.hw_addr for f in await app.store.findings.list_active() if f.rule == "addr_conflict"}
+        assert conflicts == {peer, MAC}
+    finally:
+        await app.stop()

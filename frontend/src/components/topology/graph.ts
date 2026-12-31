@@ -40,11 +40,17 @@ export function linkStyle(kind: string) {
   return linkStyles[kind] ?? { label: kind.replace(/_/g, " "), color: "hsl(var(--muted-foreground))" };
 }
 
+export function staleDevices(nodes: Device[], now: number) {
+  const cutoff = now - 30 * 86400_000;
+  return new Set(nodes.filter(d => d.id !== "internet" && d.last_seen &&
+    Date.parse(d.last_seen) < cutoff).map(d => d.id));
+}
+
 // Summarize only ordinary, singly attached leaves. Check degree before filtering
 // so hiding one end of a second connection cannot turn a bridge into a leaf.
 export function buildMap(graph: TopologyGraph, hiddenTypes: Set<string>, hiddenSubnets: Set<string>,
-  grouped: boolean, reveal: string | null) {
-  const visible = graph.nodes.filter(n => !hiddenTypes.has(n.type || "unknown") &&
+  grouped: boolean, reveal: string | null, hiddenIds?: Set<string>) {
+  const visible = graph.nodes.filter(n => !hiddenIds?.has(n.id) && !hiddenTypes.has(n.type || "unknown") &&
     !(n.subnet && hiddenSubnets.has(n.subnet)));
   const devices = visible.filter(n => n.id !== "internet");
   const byId = new Map(visible.map(n => [n.id, n]));

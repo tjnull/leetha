@@ -324,10 +324,18 @@ export default function Settings() {
             <div className="space-y-4">
               <div>
                 <h4 className="text-sm font-semibold">Background Workers</h4>
-                <p className="text-xs text-muted-foreground">Controls how many workers process captured packets in parallel.</p>
+                <p className="text-xs text-muted-foreground">Configure parallel analysis and queue limits. Restart Leetha to apply these changes.</p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <SettingField label="Worker Count" hint="1–16 analysis workers. Restart to apply." type="number" value={merged.worker_count ?? ""} onChange={(v) => updateField("worker_count", Number(v))} />
+                <div className="flex items-center justify-between gap-3">
+                  <div><div className="text-sm font-medium">Adaptive workers</div>
+                    <p className="text-xs text-muted-foreground">Use fewer workers for small batches. Worker Count sets the maximum.</p>
+                  </div>
+                  <Switch aria-label="Adaptive workers" checked={merged.adaptive_workers ?? false} onCheckedChange={v => updateField("adaptive_workers", v)} />
+                </div>
+                <SettingField label="Queue capacity" hint="256–65,536 observations. Some space is reserved for quieter sources." type="number" value={merged.capture_queue_size ?? ""} onChange={v => updateField("capture_queue_size", Number(v))} />
+                <SettingField label="Queue memory (MiB)" hint="4–512 MiB for estimated queued payloads. Analysis and database buffers use additional memory." type="number" value={merged.capture_queue_mb ?? ""} onChange={v => updateField("capture_queue_mb", Number(v))} />
                 <SettingField label="Sync Interval (days)" hint="Days between fingerprint source syncs" type="number" value={merged.sync_interval_days ?? ""} onChange={(v) => updateField("sync_interval_days", Number(v))} />
               </div>
             </div>

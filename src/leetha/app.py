@@ -19,7 +19,7 @@ from leetha.capture.engine import CaptureEngine
 from leetha.capture.protocols import ParsedPacket
 from leetha.core.pipeline import Pipeline
 from leetha.capture.health import CaptureQueue, CaptureStats
-from leetha.capture.analysis_pool import AnalysisPool
+from leetha.capture.analysis_pool import AnalysisStage
 import time
 from leetha.store.database import Database
 from leetha.store.store import Store
@@ -152,7 +152,8 @@ class LeethaApp:
         # Bound backlog during bursts: packet count alone is only an
         # approximation of memory, so keep this well below the old 20k cap.
         self.capture_stats = CaptureStats()
-        self.packet_queue = CaptureQueue(self.capture_stats)
+        self.packet_queue = CaptureQueue(
+            self.capture_stats, self.config.capture_queue_size, self.config.capture_queue_mb)
         self.capture_engine._output = self.packet_queue  # remote-only operation
         self.analysis_workers = self.config.worker_count
         self._stopping = False
@@ -410,7 +411,6 @@ class LeethaApp:
         frozen by DB contention, analysis tasks, or WebSocket handlers.
         """
         import asyncio as _aio
-        import queue as _queue_mod
 
         try:
             loop = _aio.new_event_loop()
@@ -544,11 +544,13 @@ class LeethaApp:
                     prior = await store.snapshots.get_latest(mac, limit)
                 return prior
             async def _snap_write(hw_addr, **kw):
-                await store.snapshots.add(
+                changed = await store.snapshots.add(
                     hw_addr=hw_addr, **kw, model=verdict.model, prior=prior,
                     os_version=verdict.platform_version, interface=pkt.interface,
                     observed_at=pkt.captured_at, sources=(ev.source for ev in verdict.evidence_chain),
                 )
+                if changed and context:
+                    context.reusable = False
 
             alerts = ev_loop.run_until_complete(
                 spoof_det.process_device_update(
@@ -571,84 +573,97 @@ class LeethaApp:
                 self._broadcast_finding_threadsafe(
                     finding, self.event_subscribers, main_loop)
 
-        from collections import deque
-        pool = AnalysisPool(self.analysis_workers, self.capture_stats)
-        ready = deque()
+        def flush_idle():
+            try:
+                loop.run_until_complete(thread_store.sightings.flush())
+            except Exception:
+                logger.warning("Pending sighting flush failed", exc_info=True)
+
+        pg = getattr(thread_store.connection, "postgres", False)
+        stage = AnalysisStage(self)
         try:
-            while self._running or ready or not self.packet_queue.empty():
-                if not ready:
-                    try:
-                        ready.extend(pool.take(self.packet_queue, min(0.25, thread_store.sightings.flush_interval)))
-                        if not pool.pool and self.analysis_workers > 1:
-                            self.analysis_workers = 1
-                    except _queue_mod.Empty:
+            for batch in stage.batches(flush_idle):
+                pending = {} if pg else None
+                contexts = {}
+                if pg:
+                    while True:
                         try:
-                            loop.run_until_complete(thread_store.sightings.flush())
+                            started = time.monotonic()
+                            contexts = loop.run_until_complete(thread_store.capture_contexts(
+                                pkt.hw_addr for pkt, _ in batch))
+                            self.capture_stats.observe("database_ms", (time.monotonic() - started) * 1000)
+                            break
                         except Exception:
-                            logger.warning("Pending sighting flush failed", exc_info=True)
-                        continue
-                pkt, analysis = ready.popleft()
-                try:
-                    context = None
-                    if getattr(thread_store.connection, "postgres", False):
-                        while True:
-                            try:
-                                context = loop.run_until_complete(thread_store.capture_context(pkt.hw_addr))
+                            self.capture_stats.count("write_errors")
+                            if not thread_store.connection.raw.closed or not self._running:
+                                # Retry each MAC separately if the batch could not be read.
+                                logger.warning("Batch state read failed", exc_info=True)
                                 break
-                            except Exception:
-                                if not thread_store.connection.raw.closed or not self._running:
-                                    raise
-                                # Hold the current observation during a server outage.
-                                # Backpressure and losses stay visible at queue admission.
-                                self.capture_stats.count("write_errors")
-                                time.sleep(0.5)
-                    result = loop.run_until_complete(thread_pipeline.process(pkt, analyzed=analysis, context=context))
-                    self.processed_packets += 1
-                    self.capture_stats.count("processed", interface=pkt.interface or "unknown",
-                                             latency=(time.monotonic() - pkt.queued_at) * 1000)
-
-                    if pkt.historical:
-                        continue
-
-                    # Fetch verdict for WS event and security checks
-                    host, verdict = result or (None, None)
+                            time.sleep(0.5)
+                # Invalidate a prefetched unique address if an earlier frame
+                # in this batch could have reassigned it to another MAC.
+                claimed = {}
+                for pkt, analysis in batch:
                     try:
-                        if verdict is None:
-                            verdict = loop.run_until_complete(
-                                thread_store.verdicts.find_by_addr(pkt.hw_addr))
-                        _push_event(pkt, verdict)
+                        context = contexts.get(pkt.hw_addr)
+                        if pg and (not context or not context.reusable):
+                            context = loop.run_until_complete(thread_store.capture_context(pkt.hw_addr))
+                            contexts[pkt.hw_addr] = context
+                        if context:
+                            if context.sole_ip and claimed.get(context.sole_ip, pkt.hw_addr) != pkt.hw_addr:
+                                context.sole_ip = None
+                            if pkt.ip_addr:
+                                claimed[pkt.ip_addr] = pkt.hw_addr
+                        result = loop.run_until_complete(thread_pipeline.process(
+                            pkt, analyzed=analysis, context=context, pending=pending))
+                        self.processed_packets += 1
+                        self.capture_stats.count("processed", interface=pkt.interface or "unknown",
+                                                 latency=(time.monotonic() - pkt.queued_at) * 1000)
+
+                        if pkt.historical:
+                            continue
+
+                        # Fetch verdict for WS event and security checks
+                        host, verdict = result or (None, None)
+                        try:
+                            if verdict is None:
+                                verdict = loop.run_until_complete(
+                                    thread_store.verdicts.find_by_addr(pkt.hw_addr))
+                            _push_event(pkt, verdict)
+                        except Exception:
+                            _push_event(pkt)
+
+                        # --- Security callbacks (run in process thread) ---
+
+                        # ARP spoofing detection
+                        if pkt.protocol == "arp":
+                            try:
+                                _run_arp_security(loop, pkt, thread_spoof, thread_store)
+                            except Exception:
+                                logger.debug("Thread ARP check failed", exc_info=True)
+
+                        # Device spoofing / fingerprint drift (on every verdict)
+                        if verdict and verdict.certainty > 0:
+                            try:
+                                _run_device_security(
+                                    loop, pkt.hw_addr, verdict,
+                                    thread_spoof, thread_store, thread_pipeline, pkt, host, context)
+                            except Exception:
+                                logger.debug("Thread spoofing check failed", exc_info=True)
+
                     except Exception:
-                        _push_event(pkt)
-
-                    # --- Security callbacks (run in process thread) ---
-
-                    # ARP spoofing detection
-                    if pkt.protocol == "arp":
-                        try:
-                            _run_arp_security(loop, pkt, thread_spoof, thread_store)
-                        except Exception:
-                            logger.debug("Thread ARP check failed", exc_info=True)
-
-                    # Device spoofing / fingerprint drift (on every verdict)
-                    if verdict and verdict.certainty > 0:
-                        try:
-                            _run_device_security(
-                                loop, pkt.hw_addr, verdict,
-                                thread_spoof, thread_store, thread_pipeline, pkt, host, context)
-                        except Exception:
-                            logger.debug("Thread spoofing check failed", exc_info=True)
-
-                except Exception:
-                    self.processing_errors += 1
-                    errors = self.processing_errors
-                    if errors <= 5 or errors % 100 == 0:
-                        logger.warning("Process thread error #%d", errors, exc_info=True)
-                finally:
+                        contexts.pop(pkt.hw_addr, None)
+                        self.processing_errors += 1
+                        errors = self.processing_errors
+                        if errors <= 5 or errors % 100 == 0:
+                            logger.warning("Process thread error #%d", errors, exc_info=True)
+                if pending:
+                    loop.run_until_complete(thread_pipeline.flush_verdicts(pending))
+                for _ in batch:
                     self.packet_queue.task_done()
         except Exception:
             logger.error("Process thread crashed", exc_info=True)
         finally:
-            pool.close()
             for db in (thread_store, thread_legacy_db):
                 try:
                     loop.run_until_complete(db.close())

@@ -32,6 +32,9 @@ class LeethaConfig:
 
     # Performance
     worker_count: int = 1
+    adaptive_workers: bool = False
+    capture_queue_size: int = 8192
+    capture_queue_mb: int = 64
     retention_enabled: bool = False
     retention_days: int = 7
     summary_days: int = 90
@@ -138,6 +141,7 @@ _SETTINGS_FILE = "settings.json"
 
 _PERSISTABLE_FIELDS = [
     "web_host", "web_port", "web_tls", "web_tls_cert", "web_tls_key",
+    "adaptive_workers", "capture_queue_size", "capture_queue_mb",
     "worker_count", "retention_enabled", "retention_days", "summary_days", "evidence_ttl_hours",
     "database_limit_mb", "min_disk_free_mb",
     "db_batch_size", "db_flush_interval", "sync_interval_days",
@@ -150,6 +154,7 @@ _PERSISTABLE_FIELDS = [
 
 
 CAPTURE_LIMITS = {
+    "capture_queue_size": (256, 65536), "capture_queue_mb": (4, 512),
     "worker_count": (1, 16), "db_batch_size": (1, 256),
     "db_flush_interval": (0.01, 30), "retention_days": (1, 3650),
     "summary_days": (1, 3650), "evidence_ttl_hours": (1, 87600),
@@ -160,8 +165,9 @@ CAPTURE_LIMITS = {
 def validate_capture_settings(data):
     if not isinstance(data, dict):
         raise ValueError("Settings must be an object")
-    if "retention_enabled" in data and type(data["retention_enabled"]) is not bool:
-        raise ValueError("retention_enabled must be a boolean")
+    for name in ("retention_enabled", "adaptive_workers"):
+        if name in data and type(data[name]) is not bool:
+            raise ValueError(f"{name} must be a boolean")
     for name, (low, high) in CAPTURE_LIMITS.items():
         if name not in data:
             continue

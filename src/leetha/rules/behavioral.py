@@ -47,6 +47,15 @@ class BehavioralDriftRule(RuleBase):
         if drift is None:
             return None
 
+        # One drift episode can span thousands of queries. Keep profiling
+        # every observation, but open only one finding until it is resolved.
+        cursor = await store.connection.execute(
+            "SELECT 1 FROM findings WHERE hw_addr = ? AND rule = ? AND resolved = 0 LIMIT 1",
+            (host.hw_addr, FindingRule.BEHAVIORAL_DRIFT.value),
+        )
+        if await cursor.fetchone():
+            return None
+
         return Finding(
             hw_addr=host.hw_addr,
             rule=FindingRule.BEHAVIORAL_DRIFT,

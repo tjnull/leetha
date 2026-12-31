@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useMapActivity, recentItems } from "@/components/topology/useMapActivity";
 import type { WsMessage } from "@/hooks/use-websocket";
-import { buildMap, matches, neighbourhood, type Device, type Link } from "@/components/topology/graph";
+import { buildMap, staleDevices, matches, neighbourhood, type Device, type Link } from "@/components/topology/graph";
 import { HEIGHT, WIDTH, ICON_CENTER, PORT_INSET, layoutMap } from "@/components/topology/layout";
 
 function device(id: string, props: Partial<Device> = {}): Device {
@@ -25,6 +25,18 @@ const graph = { nodes, edges, subnets: [] };
 const none = new Set<string>();
 
 describe("topology overview", () => {
+  it("hides older observations and their links without losing host history", () => {
+    const now = Date.UTC(2026, 11, 30);
+    const observed = { ...graph, nodes: nodes.map(n => n.id === "host1" ?
+      { ...n, last_seen: new Date(now - 31 * 86400_000).toISOString() } : n) };
+    const hidden = staleDevices(observed.nodes, now);
+    expect([...hidden]).toEqual(["host1"]);
+    const view = buildMap(observed, none, none, true, null, hidden);
+    expect(view.devices).toHaveLength(6);
+    expect(view.links.some(e => e.target === "host1")).toBe(false);
+    expect(buildMap(observed, none, none, true, null).devices).toHaveLength(7);
+  });
+
   it("counts devices and connections independently of grouped devices", () => {
     const grouped = buildMap(graph, none, none, true, null);
     expect(grouped.devices).toHaveLength(7);

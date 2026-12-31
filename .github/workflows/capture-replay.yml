@@ -1,0 +1,58 @@
+name: Capture replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      endurance:
+        description: Include the three-hour endurance test
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: leetha-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: leetha-ci
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e . httpx
+      - name: Compare DNS bursts with different worker counts
+        run: |
+          for workers in 1 2 4; do
+            createdb "burst_$workers"
+            LEETHA_TEST_PG="dbname=burst_$workers" python scripts/benchmark_capture.py \
+              --sensor --postgres --inventory 354 --devices 354 --workers "$workers" \
+              --seconds 60 --pps 1200 --hot --require-zero
+          done
+      - name: Export topology during capture
+        run: |
+          createdb map_test
+          LEETHA_TEST_PG="dbname=map_test" python scripts/benchmark_capture.py \
+            --sensor --postgres --inventory 354 --devices 354 --history 250000 \
+            --seconds 60 --pps 330 --topology --require-zero
+      - name: Sustain 330 frames per second for three hours
+        if: inputs.endurance
+        run: |
+          createdb endurance
+          LEETHA_TEST_PG="dbname=endurance" python scripts/benchmark_capture.py \
+            --sensor --postgres --inventory 354 --devices 354 --workers 4 --adaptive \
+            --seconds 10800 --pps 330 --hot --require-zero

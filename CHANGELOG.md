@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-31 — Remote capture and DNS bursts
+
+### Added
+
+- Capture Health shows remote frame age, queue and database delays, the busiest DNS senders over the last minute, and separate sensor and collector losses.
+- Configure the queue size and estimated payload budget. Reserve capacity for quieter devices and sources. Optionally scale analysis concurrency with batch size.
+- Hide devices unseen for over 30 days on the topology map by default. Restore them with the inactivity filter. All records remain available.
+
+### Fixed
+
+- Track DNS queries in arrival order across all analysis workers and avoid duplicate findings during a sustained drift episode.
+- Overlap analysis with ordered persistence. Batch PostgreSQL state reads and routine verdict refreshes while checking address changes within each batch.
+- Group live frames into short WebSocket batches in sensor 0.1.2, retaining the existing wire format.
+
 ## [1.5.4] - 2026-12-30 — Topology accuracy and export performance
 
 ### Added

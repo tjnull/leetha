@@ -137,10 +137,12 @@ class SightingRepository:
             batch = self._pending[:]
             started = time.monotonic()
             try:
-                await self._conn.execute("BEGIN IMMEDIATE")
                 if getattr(self._conn, "postgres", False) is True:
+                    # A single COPY is atomic, including on an autocommit
+                    # session. Avoid two extra network trips around each COPY.
                     await self._conn.copy_sightings(batch)
                 else:
+                    await self._conn.execute("BEGIN IMMEDIATE")
                     await self._conn.executemany("""
                         INSERT INTO sightings (hw_addr, source, payload, analysis,
                                                certainty, interface, network, timestamp,

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { fetchCaptureHistory, fetchCaptureStatus } from "@/lib/api";
+import { fetchCaptureHistory, fetchCaptureStatus, type CaptureStatus } from "@/lib/api";
 import { StatCard } from "@/components/shared/StatCard";
 import { IconCapture, IconConsole, IconInterfaces, IconNetworkThreats } from "@/components/layout/SidebarIcons";
 
@@ -21,6 +21,37 @@ function Values({ title, rows }: { title: string; rows: [string, string][] }) {
   </section>;
 }
 
+export function DnsBursts({ devices, total }: { devices: CaptureStatus["dns_top"]; total: number }) {
+  const peak = Math.max(1, ...devices.map(d => d.peak));
+  return <section className="border bg-card p-5">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 className="font-semibold">DNS bursts by device</h2>
+      <span className="text-sm font-data tabular-nums">{number(total)} accepted queries · Last 60 seconds</span>
+    </div>
+    <p className="my-2 text-xs text-muted-foreground">Top ten senders after duplicate filtering. Each bar is one second on a shared scale. Newest on the right.</p>
+    {devices.length === 0 ? <p className="py-4 text-sm text-muted-foreground">Waiting for DNS queries</p> :
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[580px] text-right text-xs tabular-nums">
+          <thead className="text-muted-foreground"><tr><th className="text-left">Hardware address</th>
+            <th className="w-2/5 px-4">Queries / s</th><th>Peak / s</th><th>Queries</th><th>Share</th></tr></thead>
+          <tbody>{devices.map(({mac, series, queries, peak: maximum}) => {
+            const share = queries / Math.max(1, total);
+            return <tr className="border-t" key={mac}>
+              <th scope="row" className="py-3 text-left font-data font-normal">{mac === "other" ? "Other senders" : mac}</th>
+              <td className="px-4"><div role="img" aria-label={`Peak of ${maximum} queries per second for ${mac}`}
+                className="flex h-7 items-end gap-px">{series.map((n, i) =>
+                  <span key={i} title={`${59-i} seconds ago · ${number(n)} queries`}
+                    className={`flex-1 ${!n ? "bg-muted" : share > .8 ? "bg-warning" : "bg-primary"}`}
+                    style={{ height: n ? Math.max(8, 100 * n / peak) + "%" : 1 }} />)}</div></td>
+              <td>{number(maximum)}</td><td>{number(queries)}</td>
+              <td className={share > .8 ? "text-warning" : ""}>{(100 * share).toFixed(1)}%</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>}
+  </section>;
+}
+
 export default function CaptureHealth() {
   const status = useQuery({ queryKey: ["capture-status-live"], queryFn: fetchCaptureStatus, refetchInterval: 3000 });
   const history = useQuery({ queryKey: ["capture-hourly"], queryFn: fetchCaptureHistory, refetchInterval: 30000 });
@@ -35,10 +66,19 @@ export default function CaptureHealth() {
   });
   const peak = Math.max(1, ...samples.map(item => item.count));
   const totals = data.totals;
+  const stages = data.stage_ms ?? {};
+  const latency: [string, Record<string, number> | undefined][] = [
+    ["Remote frame age", stages.sensor_ms], ["Queue wait", stages.queue_ms],
+    ["Analysis batch", stages.analysis_ms], ["Wait for persistence", stages.persistence_wait_ms],
+    ["PostgreSQL state read", stages.database_ms], ["Sightings write", data.write_ms],
+    ["Enqueue to processing", data.processing_ms],
+  ];
   const warnings = [
     status.isError && "Connection lost. Showing the last available sample.",
     !data.worker_alive && "The processing worker is offline.",
     utilization >= 80 && "The processing queue is approaching capacity.",
+    data.queue_bytes >= data.queue_limit_bytes * .8 && "Queued payloads are approaching the memory limit.",
+    !!totals.sensor_clock_ahead && "Some remote timestamps are ahead of the collector clock. Check time synchronization.",
     data.low_disk && "Free disk space is below the configured threshold.",
     data.over_limit && "Database and WAL usage reached the configured limit.",
     !!totals.storage_drops && "Sightings were discarded after storage failures.",
@@ -48,7 +88,7 @@ export default function CaptureHealth() {
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <span>Rates over the last 10 seconds · Updated {new Date(status.dataUpdatedAt).toLocaleTimeString()}</span>
       <span className={data.worker_alive ? "text-success" : "text-destructive"}>
-        ● {data.worker_alive ? "Worker online" : "Worker offline"} · {data.analysis_workers} analysis {data.analysis_workers === 1 ? "worker" : "workers"}
+        ● {data.worker_alive ? "Worker online" : "Worker offline"} · Last batch used {data.active_workers ?? 1} of {data.analysis_workers} analysis workers
       </span>
     </div>
     {warnings.length > 0 && <div role="alert" className="border border-warning/50 bg-warning/10 px-4 py-3 text-sm">{warnings.map(w => <p key={String(w)}>{w}</p>)}</div>}
@@ -66,9 +106,18 @@ export default function CaptureHealth() {
         <div className="mt-4 h-2 bg-muted overflow-hidden" role="meter" aria-label="Queue utilization" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(utilization)}>
           <div style={{ width: utilization + "%" }} className={"h-full " + (utilization >= 80 ? "bg-warning" : "bg-primary")} />
         </div>
+        <div className="mt-2 flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
+          <span>Peak {number(data.peak_queue)}</span>
+          <span>Payloads {bytes(data.queue_bytes ?? 0)} / {bytes(data.queue_limit_bytes ?? 0)}</span>
+          <span>{number(data.persistence_depth)} batches awaiting persistence</span>
+        </div>
+        {!!data.dropped_packets && <div className="mt-3 flex flex-wrap gap-x-4 text-xs text-warning">
+          {["capacity", "memory", "device", "source", "oversize", "closed"].map(reason =>
+            (totals[`dropped_${reason}`] ?? 0) > 0 && <span key={reason}>{reason} drops {number(totals[`dropped_${reason}`])}</span>)}
+        </div>}
         <table className="w-full mt-5 text-xs text-right tabular-nums">
           <thead className="text-muted-foreground"><tr><th className="text-left">Latency · ms</th><th>P50</th><th>P95</th><th>P99</th></tr></thead>
-          <tbody>{([["Queue to analysis", data.processing_ms], ["Batch write", data.write_ms]] as const).map(([label, values]) =>
+          <tbody>{latency.map(([label, values]) => values && (values.p99 ?? 0) > 0 &&
             <tr key={label} className="border-b"><td className="py-2 text-left">{label}</td>
               {["p50", "p95", "p99"].map(k => <td key={k}>{number(values[k])}</td>)}</tr>)}</tbody>
         </table>
@@ -84,6 +133,7 @@ export default function CaptureHealth() {
           <div className="flex justify-between text-xs text-muted-foreground mt-1"><span>23 hours ago</span><span>This hour</span></div></>}
       </section>
     </div>
+    <DnsBursts devices={data.dns_top ?? []} total={data.dns_total ?? 0} />
     <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
       <Values title="Processing" rows={[
         ["Worker restarts", number(totals.worker_restarts)], ["Analysis fallbacks", number(totals.pool_failures)],
@@ -108,6 +158,8 @@ export default function CaptureHealth() {
             <td>{number(counts.accepted)}</td><td>{number(counts.processed)}</td><td>{number(counts.dropped)}</td>
           </tr>)}</tbody>
         </table>
+        {Object.entries(data.sensor_drops ?? {}).map(([name, drops]) =>
+          <p key={name} className="mt-3 text-xs text-muted-foreground break-all">{name} · {number(drops)} sensor send drops at last heartbeat</p>)}
         {!Object.keys(data.sources).length && <p className="text-sm text-muted-foreground mt-4">Waiting for observations</p>}
       </section>
     </div>

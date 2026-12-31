@@ -85,6 +85,7 @@ async def run_sensor(args):
     app = LeethaApp()
     web.app_instance = app
     app.analysis_workers = args.workers
+    app.config.adaptive_workers = args.adaptive
     if args.inventory:
         await asyncio.to_thread(seed, app, args.inventory, args.history)
     if args.postgres:
@@ -106,12 +107,12 @@ async def run_sensor(args):
         high = 0
         start = time.monotonic()
         for i in range(count):
-            frame = template[:6] + bytes.fromhex(address(i % args.devices).replace(":", "")) + template[12:]
-            if args.topology:
-                # Keep the IPv4 source consistent with the seeded MAC.
-                ip = ip_address(ipv4(i % args.devices)).packed
-                header = frame[14:24] + b"\0\0" + ip + frame[30:34]
-                frame = frame[:24] + checksum(header).to_bytes(2, "big") + ip + frame[30:]
+            # Every twentieth packet comes from the remaining devices.
+            idx = (1 if i % 20 else 2 + (i // 20) % (args.devices - 2)) if args.hot else i % args.devices
+            frame = template[:6] + bytes.fromhex(address(idx).replace(":", "")) + template[12:]
+            ip = ip_address(ipv4(idx)).packed
+            header = frame[14:24] + b"\0\0" + ip + frame[30:34]
+            frame = frame[:24] + checksum(header).to_bytes(2, "big") + ip + frame[30:]
             frame = frame.replace(b"host0000000000", f"host{i:010d}".encode())
             delay = start + i / args.pps - time.monotonic()
             if delay > 0:
@@ -133,6 +134,8 @@ async def run_sensor(args):
                                          base_url="http://localhost") as client:
                 task = asyncio.create_task(asyncio.to_thread(replay))
                 exports = []
+                start_time = time.monotonic()
+                next_log = 60
                 while not task.done():
                     if args.topology:
                         from xml.etree import ElementTree
@@ -147,23 +150,39 @@ async def run_sensor(args):
                             raise RuntimeError("Missing topology links")
                     response = await client.get("/api/capture/status")
                     response.raise_for_status()
+                    if time.monotonic() - start_time >= next_log:
+                        status = response.json()
+                        print(f"seconds={next_log} peak={status['peak_queue']} depth={status['queue_depth']} "
+                              f"p95_ms={status['processing_ms']['p95']} rss={status['process_rss_bytes']} "
+                              f"totals={status['totals']}", flush=True)
+                        next_log += 60
                     (await client.get("/api/capture/history")).raise_for_status()
                     await asyncio.wait({task}, timeout=1)
                 peak, elapsed = await task
+                # Include in-flight analysis and persistence. Never use qsize
+                # alone as proof that the pipeline has drained.
+                async with asyncio.timeout(90):
+                    while app.packet_queue.unfinished_tasks:
+                        await asyncio.sleep(0.01)
+                drain = time.monotonic() - start_time - elapsed
         finally:
             await app.stop()
     with closing(open_pg(dsn) if args.postgres else sqlite3.connect(app.config.db_path)) as db:
         recorded = db.execute("SELECT COUNT(*) FROM sightings").fetchone()[0]
     recorded -= args.history
+    from leetha.rules.behavioral import _shared_tracker
+    profiled = sum(p.total_queries for p in _shared_tracker._profiles.values())
     if exports:
         print(f"exports={len(exports)} history={args.history} "
               f"mean_ms={1000 * sum(exports)/len(exports):.1f} max_ms={1000 * max(exports):.1f}")
     health = app.capture_stats.snapshot()
     drops = app.capture_engine.dropped_packets
     print(f"sensor frames={count} devices={args.devices} workers={args.workers} "
-          f"elapsed={elapsed:.2f}s peak_queue={peak} drops={drops} recorded={recorded} "
+          f"elapsed={elapsed:.2f}s drain={drain:.2f}s tracked={profiled} peak_queue={max(peak, app.packet_queue.peak)} drops={drops} recorded={recorded} "
           f"p95_ms={health['processing_ms']['p95']} totals={health['totals']}")
-    if (recorded + drops != count or app.processing_errors or app.packet_queue.unfinished_tasks
+    if args.require_zero and (drops or elapsed > args.seconds * 1.05):
+        raise RuntimeError("Replay dropped frames or failed to sustain the offered rate")
+    if (recorded != profiled or recorded + drops != count or app.processing_errors or app.packet_queue.unfinished_tasks
             or health["totals"].get("write_errors") or health["totals"].get("pool_failures")):
         raise RuntimeError("Sensor observations lost or errors reported")
 
@@ -175,6 +194,7 @@ def run(args):
     if args.inventory:
         seed(app, args.inventory)
     app.analysis_workers = args.workers
+    app.config.adaptive_workers = args.adaptive
     app._running = True
     worker = threading.Thread(target=app._process_thread, daemon=True)
     worker.start()
@@ -189,7 +209,7 @@ def run(args):
             app.capture_engine._enqueue(packet)
             high_water = max(high_water, app.packet_queue.qsize())
         backlog = app.packet_queue.qsize()
-        while not app.packet_queue.empty():
+        while app.packet_queue.unfinished_tasks:
             if not worker.is_alive():
                 raise RuntimeError("Processing worker exited early")
             time.sleep(0.005)
@@ -221,10 +241,15 @@ if __name__ == "__main__":
     parser.add_argument("--pps", type=int, default=1000)
     parser.add_argument("--devices", type=int, default=64)
     parser.add_argument("--inventory", type=int, default=0, help="Preload hosts and identities")
+    parser.add_argument("--hot", action="store_true", help="Send 95% of DNS frames from one device")
+    parser.add_argument("--adaptive", action="store_true", help="Scale parallel dispatch up to --workers")
+    parser.add_argument("--require-zero", action="store_true", help="Fail on drops or slow sensor replay")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--topology", action="store_true", help="Exercise uncached SVG exports during sensor replay")
     parser.add_argument("--history", type=int, default=0, help="Seed historical sightings for sensor replay")
     args = parser.parse_args()
+    if (args.hot and args.devices < 3) or ((args.hot or args.require_zero) and not args.sensor):
+        parser.error("--hot requires at least three devices. --hot and --require-zero require --sensor")
     if (args.topology or args.history) and (not args.sensor or not args.inventory or args.history < 0):
         parser.error("Topology/history require --sensor, a nonzero --inventory and nonnegative history")
     if args.postgres and (not args.sensor or not os.getenv("LEETHA_TEST_PG")):

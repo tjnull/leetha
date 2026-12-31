@@ -820,6 +820,9 @@ export interface LeethaSettings {
   web_tls_key: string;
   sync_interval_days: number;
   worker_count: number;
+  adaptive_workers: boolean;
+  capture_queue_size: number;
+  capture_queue_mb: number;
   db_batch_size: number;
   summary_days: number;
   retention_enabled: boolean;
@@ -1201,6 +1204,15 @@ export interface CaptureStatus {
   running: boolean;
   worker_alive: boolean;
   analysis_workers: number;
+  active_workers: number;
+  queue_bytes: number;
+  queue_limit_bytes: number;
+  peak_queue: number;
+  persistence_depth: number;
+  stage_ms: Record<string, Record<string, number>>;
+  dns_top: {mac: string; queries: number; peak: number; series: number[]}[];
+  dns_total: number;
+  sensor_drops: Record<string, number>;
   queue_capacity: number;
   queue_depth: number;
   incoming_pps: number;

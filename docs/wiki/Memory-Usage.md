@@ -13,17 +13,26 @@ Open **Capture Health** or request `/api/capture/status`. Incoming, processed
 and committed rates cover up to ten complete seconds. Queue loss is the
 session total of rejected observations divided by accepted plus rejected
 observations. A single frame can produce multiple observations. Percentiles
-cover the last 4,096 queue-to-analysis timings and 512 successful batch writes.
+cover up to 4,096 samples per stage and 512 successful sighting writes.
+Compare remote frame age with queue wait, analysis batch duration, wait for
+persistence, PostgreSQL state reads and sighting writes. Frame age includes
+sensor buffering, transport and clock skew. Check time synchronization on
+both hosts before diagnosing a delay. The last heartbeat reports remote
+send drops separately. Do not add these counters to collector drops without
+checking the interval and source.
 Memory shows the main process RSS and system-wide swap usage. Separate
 analysis processes consume additional memory. Prometheus at `/metrics`
 exports `leetha_capture_*` metrics with hashed source labels.
 
-Select **Settings** to adjust these defaults. Automatic deletion is opt-in on both SQLite and PostgreSQL. Restart after changing workers,
+Select **Settings** to adjust these defaults. Automatic deletion is opt-in on both SQLite and PostgreSQL. Restart after changing queue limits, workers,
 batching, evidence lifetime or the database size limit.
 
 | Setting | Default | What it controls |
 |---|---:|---|
 | `worker_count` | 1 | Set 2–16 to distribute processor analysis across processes during bursts. Stateful decisions and writes stay ordered. Measure the extra memory and process overhead first. |
+| `adaptive_workers` | false | Adjust the number of workers used for each analysis batch up to the configured maximum. Small batches run locally. |
+| `capture_queue_size` | 8192 | Admit 256–65,536 parsed observations before accounting for the source reserves below. |
+| `capture_queue_mb` | 64 | Limit estimated queued payloads to 4–512 MiB. This excludes analysis, persistence and process overhead. |
 | `db_batch_size` | 50 | Maximum sightings in a normal commit. |
 | `db_flush_interval` | 0.1 s | Flush partially filled batches during quiet periods. |
 | `evidence_ttl_hours` | 168 | Age out behavioral signals on the next observation. OUI assignments follow the registry. |
@@ -32,6 +41,15 @@ batching, evidence lifetime or the database size limit.
 | `summary_days` | 90 | Retention for hourly counts by protocol. |
 | `database_limit_mb` | 0 | Zero disables the SQLite page limit. The WAL and temporary files need separate space. |
 | `min_disk_free_mb` | 512 | Warn below this much free storage. |
+
+A single MAC can occupy up to seven eighths of the queue. A single input
+can occupy up to fifteen sixteenths. All adapters on a remote sensor share
+its allowance. These limits apply to count and estimated bytes. One large
+observation can use the byte reserve if it fits the total budget and its
+sender has no queued observations. Capture Health breaks down rejections by
+reason. A source can reach its allowance before the queue is full. Accepted
+observations stay in arrival order. Up to eight batches of 64 can wait for
+persistence separately from the input queue.
 
 Write failures leave sightings pending for retry. At 256 pending sightings
 Leetha discards the oldest to accept the next one. Check `totals.write_errors`
@@ -87,6 +105,28 @@ the inventory and links. Compare export time, peak queue depth, drops and
 recorded frames across runs. The benchmark subtracts seeded history from the
 recorded count. A clean replay cannot rule out drops under other traffic
 mixes, disk workloads or production database sizes.
+
+### Repeatable PostgreSQL burst and endurance checks
+
+Run **Capture replay** manually from GitHub Actions to test a fresh PostgreSQL service. The optional endurance step adds three hours. To repeat locally, follow the instructions below.
+
+Set `LEETHA_TEST_PG` to a **fresh disposable database for each invocation**.
+The benchmark creates a schema and seeds synthetic hosts. Never use a live
+DSN. Run the first command with one, two and four workers on equivalent
+hardware. Repeat without `--hot` to spread the traffic across the inventory.
+The second command runs for three hours with adaptive analysis enabled.
+
+```sh
+PYTHONPATH=src python scripts/benchmark_capture.py --sensor --postgres --inventory 354 --devices 354 --workers 1 --seconds 60 --pps 1200 --hot --require-zero
+PYTHONPATH=src python scripts/benchmark_capture.py --sensor --postgres --inventory 354 --devices 354 --workers 4 --adaptive --seconds 10800 --pps 330 --hot --require-zero
+```
+
+With `--hot`, one sender accounts for 95% of DNS queries. The sensor replay
+checks persisted sightings and DNS profile counts after draining. The
+`--require-zero` option also fails on any collector drops or if sending
+takes more than 105% of the requested duration. Compare queue depth, delay
+and drain time alongside loss. Keep the lowest worker count that meets the
+target for your traffic mix.
 
 When the application drop counter rises during a map build or SVG render,
 Leetha logs a warning with the stage, elapsed time, initial and final queue

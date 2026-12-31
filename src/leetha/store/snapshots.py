@@ -40,7 +40,7 @@ class SnapshotRepository:
     async def add(self, hw_addr: str, *, os_family: str | None = None,
                   manufacturer: str | None = None, device_type: str | None = None,
                   hostname: str | None = None, oui_vendor: str | None = None,
-                  model=None, os_version=None, sources=(), interface=None, observed_at=None, prior=None) -> None:
+                  model=None, os_version=None, sources=(), interface=None, observed_at=None, prior=None) -> bool:
         values = (os_family, manufacturer, device_type, hostname, oui_vendor, model, os_version)
         async with self._mu:
             # Evaluate every packet but persist only transitions, including A -> B -> A.
@@ -50,7 +50,7 @@ class SnapshotRepository:
                 fields = ("os_family", "manufacturer", "device_type", "hostname",
                           "oui_vendor", "model", "os_version")
                 if values == tuple(prior[0][field] for field in fields):
-                    return
+                    return False
             stamp = (observed_at or datetime.now(timezone.utc)).isoformat()
             await self._conn.execute("""
                 INSERT INTO fingerprint_snapshots
@@ -66,6 +66,7 @@ class SnapshotRepository:
                     )
                 """, (hw_addr,))
             await self._conn.commit()
+            return True
 
     async def get_latest(self, hw_addr: str, limit: int = 1) -> list[dict]:
         cursor = await self._conn.execute("""
