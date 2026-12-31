@@ -74,17 +74,16 @@ def parse_lldp(packet) -> dict | None:
     if packet.haslayer(LLDPDUSystemCapabilities):
         try:
             cap = packet[LLDPDUSystemCapabilities]
-            caps = []
-            cap_val = int(cap.capabilities or 0)
-            if cap_val & 0x01: caps.append("other")
-            if cap_val & 0x02: caps.append("repeater")
-            if cap_val & 0x04: caps.append("bridge")
-            if cap_val & 0x08: caps.append("wlan_ap")
-            if cap_val & 0x10: caps.append("router")
-            if cap_val & 0x20: caps.append("telephone")
-            if cap_val & 0x40: caps.append("docsis")
-            if cap_val & 0x80: caps.append("station")
-            result["capabilities"] = caps
+            # Scapy exposes individual bits for supported and enabled functions.
+            # Routing support alone is common on managed switches.
+            roles = {
+                "other": "other", "repeater": "repeater", "mac_bridge": "bridge",
+                "wlan_access_point": "wlan_ap", "router": "router", "telephone": "telephone",
+                "docsis_cable_device": "docsis", "station_only": "station",
+            }
+            result["capabilities"] = [
+                role for field, role in roles.items() if getattr(cap, field + "_enabled", 0)
+            ]
         except Exception:
             pass
 

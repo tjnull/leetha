@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+
+from leetha.connection_type import infer_connection_type
 
 logger = logging.getLogger(__name__)
 
@@ -723,8 +728,6 @@ _VENDOR_DEVICE_TYPE_HINTS: dict[str, str] = {
     "sony mobile": "smartphone",
     # --- PC / Workstation vendors ---
     "intel corporate": "workstation",
-    "dell inc": "laptop",
-    "dell technologies": "laptop",
     "asustek": "workstation",
     "msi": "workstation",
     "gigabyte": "workstation",
@@ -1103,7 +1106,7 @@ def _normalize_device_type(dt: str | None) -> str:
 
 def _infer_type_from_vendor(device_type: str, manufacturer: str | None) -> str:
     """If device_type is unknown/generic, try to infer from manufacturer name."""
-    if device_type not in ("unknown", "computer", "workstation", "iot", "nas", "server"):
+    if device_type not in ("unknown", "iot"):
         return device_type
     if not manufacturer:
         return device_type
@@ -1877,7 +1880,10 @@ def _refine_type_from_context(
         "smart_display", "doorbell", "thermostat", "smart_lock",
         "smart_lighting", "smart_plug", "game_console",
     })
-    if device_type in _SPECIFIC_TYPES:
+    if device_type in _SPECIFIC_TYPES or device_type in {
+        "workstation", "desktop", "server", "nas", "laptop", "hypervisor",
+        "container", "virtual_machine", "switch", "firewall", "access_point",
+    }:
         return device_type
 
     # Hostname patterns run FIRST — product names are more specific than mDNS
@@ -1894,7 +1900,7 @@ def _refine_type_from_context(
     if mdns_services:
         # Count votes per type from services
         type_votes: dict[str, int] = {}
-        for svc in mdns_services:
+        for svc in sorted(set(mdns_services)):
             override = _MDNS_SERVICE_TYPE_OVERRIDE.get(svc)
             if override:
                 type_votes[override] = type_votes.get(override, 0) + 1
@@ -1902,14 +1908,6 @@ def _refine_type_from_context(
         if type_votes:
             best_type = max(type_votes, key=type_votes.get)
             vote_count = type_votes[best_type]
-            # Don't let mDNS reclassify PCs/workstations — Chrome casts _googlecast
-            # but the device is still a workstation, not a speaker
-            if device_type in ("workstation", "computer", "server", "nas"):
-                # Only override a PC if there are 3+ non-cast services voting
-                non_cast_votes = sum(v for k, v in type_votes.items() if k != "smart_speaker")
-                if non_cast_votes >= 2:
-                    return max((k for k in type_votes if k != "smart_speaker"), key=type_votes.get)
-                return device_type
             # For generic/IoT types, mDNS is strong signal
             if vote_count >= 2 or device_type in ("unknown", "iot", "smart_home", "mobile"):
                 return best_type
@@ -1917,14 +1915,53 @@ def _refine_type_from_context(
     return device_type
 
 
-def _subnet_for_ip(ip: str | None) -> str | None:
-    if not ip:
-        return None
+def _subnet_for_ip(ip: str | None, networks=()) -> str | None:
+    """Choose the most specific known prefix. No mask means no subnet claim."""
     try:
-        net = ipaddress.ip_network(f"{ip}/24", strict=False)
-        return str(net)
-    except (ValueError, TypeError):
+        address = ipaddress.ip_address(ip)
+    except ValueError:
         return None
+    matches = (net for net in networks if address in net)
+    best = max(matches, key=lambda net: net.prefixlen, default=None)
+    return str(best) if best is not None else None
+
+
+def _last_seen(value):
+    try:
+        stamp = datetime.fromisoformat(value) if isinstance(value, str) else value
+        if isinstance(stamp, datetime):
+            return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    return None
+
+
+_GATEWAY_TYPES = {"router", "gateway", "firewall", "mesh_router"}
+
+
+def _device_type(device, services):
+    raw = _normalize_device_type(device.get("device_type"))
+    if (device.get("manual_override") or {}).get("device_type"):
+        return raw
+    model = (device.get("model") or "").lower()
+    name = (device.get("hostname") or "").lower()
+    # Specific hardware and host hints outrank generic vendor associations.
+    if (model.startswith(("usw-", "us-", "us8", "us16", "us24", "us48"))
+            or re.search(r"\b(?:managed switch|switch|catalyst|prosafe)\b", model)
+            or re.match(r"^(?:core-|edge-)?switch(?:[0-9._-]|$)", name)):
+        return "switch"
+    if model.startswith(("uap", "u6-", "u7-", "nanohd", "flexhd", "beaconhd")):
+        return "access_point"
+    if model.startswith(("udm", "ucg", "udr", "usg", "edgerouter")):
+        return "router"
+    if raw in {"server", "nas", "hypervisor", "container", "virtual_machine", "firewall", "switch"}:
+        return raw
+    if re.search(r"\b(?:poweredge|proliant|proxmox|esxi)\b", model + " " + name):
+        return "server"
+    if name.startswith(("desktop-", "workstation-")):
+        return "workstation"
+    kind = _infer_type_from_vendor(raw, device.get("manufacturer"))
+    return _refine_type_from_context(kind, name, services)
 
 
 def _clean_hostname(hostname: str | None, device_type: str,
@@ -1946,6 +1983,39 @@ def _clean_hostname(hostname: str | None, device_type: str,
     return hn
 
 
+def _select_gateways(nodes, candidates, seen, scopes):
+    """Rank eligible candidates per network independently of inventory order."""
+    owners = defaultdict(set)
+    for node in nodes.values():
+        if node["is_online"]:
+            owners[node["ip"]].add(node["id"])
+
+    selected = {}
+    priority = {"default_route": 4, "auto_gateway": 3, "dhcp_server": 2, "inferred": 1}
+    for candidate in candidates:
+        mac = candidate.get("mac")
+        node = nodes.get(mac)
+        source = candidate.get("source") or "inferred"
+        if mac not in scopes or not node["is_online"] or source not in priority:
+            continue
+        ip = candidate.get("ip")
+        if not ip or ip != node["ip"] or len(owners[ip]) != 1:
+            continue
+        # A DHCP server or a guessed router label alone cannot turn a
+        # known endpoint or a switch into a gateway.
+        if node["type"] not in _GATEWAY_TYPES and not (
+                source in ("default_route", "auto_gateway") and node["type"] in ("unknown", "network_device")):
+            continue
+        rank = (priority[source], node["type"] == "firewall", node["confidence"] or 0, seen[mac], mac)
+        subnet = scopes[mac]
+        if subnet not in selected or rank > selected[subnet][0]:
+            selected[subnet] = (rank, mac, source)
+
+    for _, mac, source in selected.values():
+        nodes[mac].update(is_gateway=True, is_infrastructure=False, gateway_source=source)
+    return {s: entry[1] for s, entry in selected.items()}
+
+
 def build_topology_graph(
     *,
     devices: list[dict],
@@ -1954,457 +2024,147 @@ def build_topology_graph(
     lldp_neighbors: list[dict],
     device_mdns_services: dict[str, list[str]] | None = None,
     overrides: dict[str, str] | None = None,
+    networks=None,
 ) -> dict:
-    gateway_macs = {g["mac"] for g in gateways}
-    device_by_mac: dict[str, dict] = {}
-    subnets: set[str] = set()
+    prefixes = []
+    for network in networks or ():
+        try:
+            prefixes.append(ipaddress.ip_network(network, strict=False))
+        except ValueError:
+            continue
 
-    gateway_subnet_to_mac: dict[str, str] = {}
-    gateway_subnets: dict[str, str] = {}
-    for gw in gateways:
-        s = _subnet_for_ip(gw["ip"])
-        if s:
-            gateway_subnet_to_mac[s] = gw["mac"]
-            gateway_subnets[s] = gw["mac"]
-
-    # --- Validate gateways ---
-    device_type_by_mac = {d["mac"]: _infer_type_from_vendor(_normalize_device_type(d.get("device_type")), d.get("manufacturer")) for d in devices}
-    bad_gateways = set()
-    for gw_mac in gateway_macs:
-        gw_type = device_type_by_mac.get(gw_mac, "unknown")
-        if gw_type not in _INFRA_TYPES:
-            bad_gateways.add(gw_mac)
-
-    if bad_gateways and any(dt in _INFRA_TYPES for dt in device_type_by_mac.values()):
-        gateway_macs -= bad_gateways
-        gateways = [g for g in gateways if g["mac"] not in bad_gateways]
-        for d in devices:
-            dt = _normalize_device_type(d.get("device_type"))
-            if dt == "router" and d["mac"] not in gateway_macs and d.get("ip_v4"):
-                gateways.append({"mac": d["mac"], "ip": d["ip_v4"], "source": "inferred"})
-                gateway_macs.add(d["mac"])
-        gateway_subnet_to_mac.clear()
-        gateway_subnets.clear()
-        for gw in gateways:
-            s = _subnet_for_ip(gw["ip"])
-            if s:
-                gateway_subnet_to_mac[s] = gw["mac"]
-                gateway_subnets[s] = gw["mac"]
-
-    # --- Build device nodes ---
-    device_nodes = []
-    for d in devices:
+    now = datetime.now(timezone.utc)
+    nodes = {}
+    seen = {}
+    scopes = {}
+    candidates = list(gateways)
+    reporters = {link.get("device_mac") for link in lldp_neighbors}
+    for d in sorted(devices, key=lambda device: device["mac"]):
         mac = d["mac"]
-        # Skip devices with no IP at all — they have no network presence to map
-        # (e.g., monitoring interfaces that only see LLDP)
-        if not d.get("ip_v4") and not d.get("ip_v6"):
+        ip = d.get("ip_v4") or d.get("ip_v6")
+        if not ip:
             continue
-        device_type = _normalize_device_type(d.get("device_type"))
-        device_type = _infer_type_from_vendor(device_type, d.get("manufacturer"))
-        mdns_svcs = (device_mdns_services or {}).get(mac)
-        device_type = _refine_type_from_context(device_type, d.get("hostname"), mdns_svcs)
-
-        # Refine "network_device" using LLDP presence and model/hostname hints
-        if device_type == "network_device":
-            model = (d.get("model") or d.get("hostname") or "").lower()
-            has_lldp = mac in {n.get("device_mac") for n in lldp_neighbors}
-            has_lldp_chassis = mac in {n.get("neighbor_mac") for n in lldp_neighbors}
-            has_cdp = mac in {n.get("device_mac") for n in lldp_neighbors if n.get("port_id")}
-            # Check for AP indicators in model/hostname
-            ap_keywords = ("uap", "u6", "u7", "ap ", "access point", "nanostation",
-                           "litebeam", "nanobeam", "powerbeam", "unifi ap", "ac-lite",
-                           "ac-lr", "ac-pro", "ac-hd", "ac-mesh", "flexhd", "in-wall",
-                           "basestation", "-ap-", "eap", "wap", "aruba ap", "ruckus")
-            switch_keywords = ("usw", "switch", "us-", "us8", "us16", "us24", "us48",
-                               "unifi switch", "catalyst", "prosafe", "gs1", "gs3")
-            router_keywords = ("udm", "ucg", "udr", "usg", "edgerouter",
-                               "dream machine", "cloud gateway", "security gateway")
-            if any(kw in model for kw in ap_keywords):
-                device_type = "access_point"
-            elif any(kw in model for kw in switch_keywords):
-                device_type = "switch"
-            elif any(kw in model for kw in router_keywords):
-                device_type = "router"
-            elif has_lldp or has_lldp_chassis:
-                # LLDP-capable network_device — check if on same subnet as known APs
-                dev_subnet = _subnet_for_ip(d.get("ip_v4"))
-                ap_subnets = set()
-                for other in devices:
-                    otype = _normalize_device_type(other.get("device_type"))
-                    osub = _subnet_for_ip(other.get("ip_v4"))
-                    if otype == "access_point" and osub:
-                        ap_subnets.add(osub)
-                if dev_subnet and dev_subnet in ap_subnets:
-                    device_type = "access_point"
-            else:
-                # Ubiquiti network_device with NO LLDP: likely an AP.
-                # Switches always send LLDP; APs often don't on monitored VLANs.
-                mfr = (d.get("manufacturer") or "").lower()
-                if mfr in ("ubiquiti", "ubiquiti inc", "ubiquiti networks"):
-                    device_type = "access_point"
-
-        is_gw = mac in gateway_macs
-        is_infra = device_type in _INFRA_TYPES and not is_gw
-        subnet = _subnet_for_ip(d.get("ip_v4"))
+        services = (device_mdns_services or {}).get(mac, [])
+        kind = _device_type(d, services)
+        subnet = _subnet_for_ip(ip, prefixes)
         if subnet:
-            subnets.add(subnet)
-
-        # Online/offline
-        last_seen = d.get("last_seen")
-        is_online = False
-        if last_seen:
+            scopes[mac] = subnet
+        elif networks is None:
+            # Standalone callers can supply a single LAN without a mask.
+            # The web collector passes its prefix list, even when empty.
             try:
-                from datetime import datetime, timedelta, timezone
-                ls = datetime.fromisoformat(last_seen) if isinstance(last_seen, str) else last_seen
-                now = datetime.now(timezone.utc)
-                # Handle both naive and aware datetimes from DB
-                if ls.tzinfo is None:
-                    ls = ls.replace(tzinfo=timezone.utc)
-                is_online = (now - ls) < timedelta(minutes=30)
-            except Exception:
+                scopes[mac] = ipaddress.ip_address(ip).version
+            except ValueError:
                 pass
-
-        node = {
-            "id": mac,
-            "type": device_type,
-            "hostname": _clean_hostname(d.get("hostname"), device_type,
-                                        d.get("manufacturer"), d.get("model")),
-            "ip": d.get("ip_v4") or d.get("ip_v6"),
-            "model": d.get("model"),
-            "manufacturer": d.get("manufacturer"),
-            "confidence": d.get("confidence", 0),
-            "subnet": subnet,
-            "is_gateway": is_gw,
-            "is_infrastructure": is_infra,
-            "is_online": is_online,
-            "last_seen": d.get("last_seen"),
-            "os_family": d.get("os_family"),
-            "connection_type": d.get("connection_type", "unknown"),
-            "is_self": d.get("alert_status") == "self",
-            "all_ips": d.get("all_ips"),
-            # Phase A — custom properties, authorization, and convenience fields
-            # let the UI style nodes (criticality → color, auth badge, owner tag).
-            "mac": mac,
-            "owner": d.get("owner"),
-            "location": d.get("location"),
-            "criticality": d.get("criticality"),
-            "tags": list(d.get("tags") or []),
-            "authorization": d.get("authorization") or "unapproved",
+        stamp = seen[mac] = _last_seen(d.get("last_seen"))
+        online = (bool(d.get("is_online", True)) and stamp is not None
+                  and -timedelta(minutes=1) <= now - stamp < timedelta(minutes=30))
+        connection = (d.get("manual_override") or {}).get("connection_type") or d.get("connection_type")
+        if not connection:
+            connection = infer_connection_type(
+                mac=mac, device_type=kind, manufacturer=d.get("manufacturer"),
+                is_randomized_mac=d.get("is_randomized_mac", False),
+                observed_services=services, has_lldp=mac in reporters or d.get("has_lldp", False),
+            )
+        nodes[mac] = {
+            "id": mac, "mac": mac, "type": kind,
+            "hostname": _clean_hostname(d.get("hostname"), kind, d.get("manufacturer"), d.get("model")),
+            "ip": ip, "model": d.get("model"), "manufacturer": d.get("manufacturer"),
+            "confidence": d.get("confidence", 0), "subnet": subnet,
+            "is_gateway": False, "is_infrastructure": kind in _INFRA_TYPES,
+            "is_online": online, "last_seen": d.get("last_seen"),
+            "os_family": d.get("os_family"), "connection_type": connection,
+            "is_self": d.get("alert_status") == "self", "all_ips": d.get("all_ips"),
+            "owner": d.get("owner"), "location": d.get("location"),
+            "criticality": d.get("criticality"), "tags": list(d.get("tags") or []),
+            "authorization": d.get("authorization") or "unapproved", "parent_group": None,
         }
-        device_nodes.append(node)
-        device_by_mac[mac] = node
+        if kind in _GATEWAY_TYPES and _normalize_device_type(d.get("device_type")) in _GATEWAY_TYPES:
+            candidates.append({"mac": mac, "ip": ip, "source": "inferred"})
 
-    # --- Build LLDP neighbor maps ---
-    lldp_links: dict[str, set[str]] = {}  # bidirectional
-    lldp_port_info: dict[tuple[str, str], str] = {}
-    for n in lldp_neighbors:
-        src = n.get("device_mac")
-        dst = n.get("neighbor_mac")
-        if src and dst:
-            lldp_links.setdefault(src, set()).add(dst)
-            lldp_links.setdefault(dst, set()).add(src)
-            if n.get("port_id"):
-                lldp_port_info[(src, dst)] = n["port_id"]
+    routers = _select_gateways(nodes, candidates, seen, scopes)
+    switches = defaultdict(list)
+    aps = defaultdict(list)
+    for node in nodes.values():
+        node["tier"] = "gateway" if node["is_gateway"] else "infrastructure" if node["is_infrastructure"] else "client"
+        if node["id"] in scopes and node["is_online"] and node["type"] in ("switch", "access_point"):
+            group = switches if node["type"] == "switch" else aps
+            group[scopes[node["id"]]].append(node["id"])
 
-    # --- Identify the core switch ---
-    # The core switch is the non-gateway infra device with the most ARP traffic
-    # (it's the central point all traffic passes through)
-    arp_by_mac: dict[str, int] = {}
-    for e in arp_entries:
-        m = e.get("mac")
-        if m:
-            arp_by_mac[m] = arp_by_mac.get(m, 0) + e.get("packet_count", 0)
+    traffic = Counter()
+    for row in arp_entries:
+        traffic[row.get("mac")] += row.get("packet_count", 0)
+    cores = {}
+    for subnet, members in switches.items():
+        # Don't break equal ARP counts by record order.
+        highest = max(traffic[m] for m in members)
+        leaders = [m for m in members if traffic[m] == highest]
+        if len(leaders) == 1:
+            cores[subnet] = leaders[0]
+            nodes[leaders[0]]["is_core_switch"] = True
 
-    # Core switch = actual switch with the most ARP traffic
-    switch_nodes = [n for n in device_nodes if n["is_infrastructure"]
-                    and n["type"] in ("switch", "unifi switch") and not n["is_gateway"]]
-    core_switch_mac = None
-    if switch_nodes:
-        switch_by_arp = sorted(switch_nodes, key=lambda n: arp_by_mac.get(n["id"], 0), reverse=True)
-        core_switch_mac = switch_by_arp[0]["id"]
-
-    # --- Categorize infrastructure ---
-    switches = [n for n in device_nodes if n["is_infrastructure"]
-                and n["type"] in ("switch", "unifi switch") and not n["is_gateway"]]
-    aps = [n for n in device_nodes if n["is_infrastructure"] and n["type"] == "access_point"]
-
-    # --- Build output nodes (no subnet group nodes — devices connect directly) ---
-    nodes = []
-
-    # Internet cloud node at the very top
-    nodes.append({
-        "id": "internet",
-        "type": "internet",
-        "hostname": None,
-        "ip": None,
-        "manufacturer": None,
-        "confidence": 100,
-        "subnet": None,
-        "is_gateway": False,
-        "is_infrastructure": False,
-        "is_online": True,
-        "last_seen": None,
-        "os_family": None,
-        "connection_type": "wired",
-        "tier": "internet",
-        "parent_group": None,
-    })
-
-    # Gateway nodes
-    for n in device_nodes:
-        if n["is_gateway"]:
-            nodes.append({**n, "tier": "gateway", "parent_group": None})
-
-    # Infrastructure nodes
-    # When no gateway exists, promote the core switch to gateway tier
-    # so it sits at the top of the hierarchy
-    promote_core = not gateways and core_switch_mac
-    for n in device_nodes:
-        if not n["is_infrastructure"] or n["is_gateway"]:
-            continue
-        is_core = n["id"] == core_switch_mac
-        tier = "gateway" if (promote_core and is_core) else "infrastructure"
-        nodes.append({**n, "tier": tier, "parent_group": None, "is_core_switch": is_core})
-
-    # Client nodes
-    for n in device_nodes:
-        if n["is_gateway"] or n["is_infrastructure"]:
-            continue
-        nodes.append({**n, "tier": "client", "parent_group": None})
-
-    # --- Build edges ---
-    edges = []
-    connected: set[tuple[str, str]] = set()
-
-    # 0. Internet → Gateway (or core switch if no gateway)
-    if gateways:
-        for gw in gateways:
-            edges.append({
-                "source": "internet",
-                "target": gw["mac"],
-                "type": "wan_link",
-            })
-    elif core_switch_mac:
-        # No gateway found — connect internet directly to core switch
-        edges.append({
-            "source": "internet",
-            "target": core_switch_mac,
-            "type": "wan_link",
-        })
-
-    # 1. Gateway → Core Switch (direct connection)
-    if core_switch_mac:
-        for gw in gateways:
-            pair = tuple(sorted([gw["mac"], core_switch_mac]))
-            if pair not in connected:
-                connected.add(pair)
-                edges.append({
-                    "source": gw["mac"],
-                    "target": core_switch_mac,
-                    "type": "trunk_link",
-                })
-
-    # 2. Core Switch → other switches/APs
-    if core_switch_mac:
-        for n in device_nodes:
-            if not n["is_infrastructure"] or n["is_gateway"] or n["id"] == core_switch_mac:
-                continue
-            pair = tuple(sorted([core_switch_mac, n["id"]]))
-            if pair not in connected:
-                connected.add(pair)
-                port = lldp_port_info.get((core_switch_mac, n["id"])) or lldp_port_info.get((n["id"], core_switch_mac))
-                edges.append({
-                    "source": core_switch_mac,
-                    "target": n["id"],
-                    "type": "trunk_link",
-                    "port_id": port,
-                })
-
-    # 3. LLDP/CDP known links (add any not already covered)
-    for nb in lldp_neighbors:
-        src = nb.get("device_mac")
-        dst = nb.get("neighbor_mac")
-        if src and dst and src in device_by_mac and dst in device_by_mac:
-            pair = tuple(sorted([src, dst]))
-            if pair not in connected:
-                connected.add(pair)
-                edges.append({
-                    "source": src,
-                    "target": dst,
-                    "type": "lldp",
-                    "port_id": nb.get("port_id"),
-                })
-
-    # 4. (Subnet group nodes removed — no vlan_link edges needed)
-
-    # 5. Client → infrastructure edges
-    #
-    # Wireless clients: distribute across APs (subnet affinity, then round-robin).
-    # Wired clients: distribute across all switches (not just core switch).
-    # This produces a more realistic topology when LLDP data is unavailable.
-    ap_by_subnet: dict[str, list[str]] = {}
-    for ap in aps:
-        ap_sub = ap.get("subnet")
-        if ap_sub:
-            ap_by_subnet.setdefault(ap_sub, []).append(ap["id"])
-    ap_round_robin_idx = 0
-
-    # Build list of all switches (including core) for wired client distribution
-    all_switches = [n["id"] for n in device_nodes
-                    if n["is_infrastructure"] and n["type"] in ("switch", "unifi switch") and not n["is_gateway"]]
-
-    # Detect VM-to-host relationships for bridged VMs.
-    # VM MACs (VMware 00:0C:29/00:50:56, QEMU 52:54:00, etc.) on the same
-    # subnet as a physical host suggest a bridge — link VM to host.
-    _VM_OUI_PREFIXES = {"00:0c:29", "00:50:56", "52:54:00", "00:16:3e", "08:00:27"}
-    vm_to_host: dict[str, str] = {}
-    for n in device_nodes:
-        mac_prefix = n["id"][:8].lower()
-        if mac_prefix not in _VM_OUI_PREFIXES:
-            continue
-        vm_subnet = n.get("subnet")
-        if not vm_subnet:
-            continue
-        # Find a non-VM, non-infra host on the same subnet that could be the hypervisor
-        for candidate in device_nodes:
-            if candidate["id"] == n["id"]:
-                continue
-            if candidate["is_gateway"] or candidate["is_infrastructure"]:
-                continue
-            if candidate.get("subnet") != vm_subnet:
-                continue
-            cand_prefix = candidate["id"][:8].lower()
-            if cand_prefix in _VM_OUI_PREFIXES:
-                continue
-            # Prefer workstations/computers as VM hosts
-            cand_type = candidate.get("type", "")
-            if cand_type in ("workstation", "computer", "server", "desktop", "laptop"):
-                vm_to_host[n["id"]] = candidate["id"]
-                break
-
-    for n in device_nodes:
-        if n["is_gateway"] or n["is_infrastructure"]:
-            continue
-        subnet = n.get("subnet")
-        mac = n["id"]
-        conn_type = n.get("connection_type", "unknown")
-        dt = (n.get("type") or "").lower()
-
-        # Self device (leetha host) — always connect to a switch on the same subnet
-        if n.get("is_self") and all_switches:
-            same_subnet_switches = [sw for sw in all_switches if device_by_mac.get(sw, {}).get("subnet") == subnet]
-            target_switch = same_subnet_switches[0] if same_subnet_switches else all_switches[0]
-            pair = tuple(sorted([target_switch, mac]))
-            if pair not in connected:
-                connected.add(pair)
-                edges.append({"source": target_switch, "target": mac, "type": "client_link"})
-            continue
-
-        # LLDP-known link — always preferred
-        lldp_parent = None
-        if mac in lldp_links:
-            for neighbor in lldp_links[mac]:
-                nb = device_by_mac.get(neighbor)
-                if nb and nb.get("is_infrastructure"):
-                    lldp_parent = neighbor
-                    break
-
-        if lldp_parent:
-            pair = tuple(sorted([mac, lldp_parent]))
-            if pair not in connected:
-                connected.add(pair)
-                edges.append({"source": lldp_parent, "target": mac, "type": "client_link"})
-        elif mac in vm_to_host:
-            # Bridged VM → connect to its hypervisor host
-            host_mac = vm_to_host[mac]
-            edges.append({"source": host_mac, "target": mac, "type": "vm_link"})
-        elif conn_type == "wireless" or (conn_type == "unknown" and aps and not all_switches):
-            # Wireless → connect through an AP
-            # Unknown with APs but no switches → assume wireless (home networks)
-            ap_target = None
-            if subnet and subnet in ap_by_subnet:
-                subnet_aps = ap_by_subnet[subnet]
-                ap_target = subnet_aps[hash(mac) % len(subnet_aps)]
-            elif aps:
-                ap_target = aps[ap_round_robin_idx % len(aps)]["id"]
-                ap_round_robin_idx += 1
-
-            if ap_target:
-                edges.append({"source": ap_target, "target": mac, "type": "wireless_link"})
-            elif core_switch_mac:
-                edges.append({"source": core_switch_mac, "target": mac, "type": "wireless_link"})
-            else:
-                # No APs or core switch — fall back to gateway
-                gw = gateway_subnet_to_mac.get(subnet) or next(iter(gateway_macs), None)
-                if gw:
-                    edges.append({"source": gw, "target": mac, "type": "wireless_link"})
-                else:
-                    edges.append({"source": "internet", "target": mac, "type": "client_link"})
-        elif conn_type == "unknown" and aps:
-            # Unknown with both APs and switches — route through AP if device
-            # type suggests a client device (not infrastructure)
-            is_client = dt not in _INFRA_TYPES if dt else True
-            if is_client:
-                ap_target = None
-                if subnet and subnet in ap_by_subnet:
-                    subnet_aps = ap_by_subnet[subnet]
-                    ap_target = subnet_aps[hash(mac) % len(subnet_aps)]
-                elif aps:
-                    ap_target = aps[ap_round_robin_idx % len(aps)]["id"]
-                    ap_round_robin_idx += 1
-                if ap_target:
-                    edges.append({"source": ap_target, "target": mac, "type": "wireless_link"})
-                elif core_switch_mac:
-                    edges.append({"source": core_switch_mac, "target": mac, "type": "client_link"})
-                else:
-                    gw = gateway_subnet_to_mac.get(subnet) or next(iter(gateway_macs), None)
-                    if gw:
-                        edges.append({"source": gw, "target": mac, "type": "client_link"})
-            elif all_switches:
-                target_switch = all_switches[hash(mac) % len(all_switches)]
-                edges.append({"source": target_switch, "target": mac, "type": "client_link"})
-            elif core_switch_mac:
-                edges.append({"source": core_switch_mac, "target": mac, "type": "client_link"})
-            else:
-                gw = gateway_subnet_to_mac.get(subnet) or next(iter(gateway_macs), None)
-                if gw:
-                    edges.append({"source": gw, "target": mac, "type": "client_link"})
-        elif all_switches and conn_type == "wired":
-            # Definitively wired → distribute across switches
-            target_switch = all_switches[hash(mac) % len(all_switches)]
-            edges.append({"source": target_switch, "target": mac, "type": "client_link"})
-        elif core_switch_mac:
-            edges.append({"source": core_switch_mac, "target": mac, "type": "client_link"})
-        else:
-            gw = gateway_subnet_to_mac.get(subnet) or next(iter(gateway_macs), None)
-            if gw:
-                edges.append({"source": gw, "target": mac, "type": "client_link"})
-            else:
-                # Last resort: connect to any infrastructure node or internet
-                any_infra = next((n["id"] for n in device_nodes if n["is_infrastructure"] or n["is_gateway"]), None)
-                edges.append({"source": any_infra or "internet", "target": mac, "type": "client_link"})
-
-    # --- Apply manual topology overrides ---
-    if overrides:
-        for child_mac, parent_mac in overrides.items():
-            # Only apply if both devices exist in the graph
-            if child_mac not in device_by_mac:
-                continue
-            if parent_mac != "internet" and parent_mac not in device_by_mac:
-                continue
-
-            # Remove all auto-generated edges where this device is the TARGET
-            edges = [e for e in edges if e["target"] != child_mac]
-
-            # Add the manual edge
-            edges.append({
-                "source": parent_mac,
-                "target": child_mac,
-                "type": "manual_link",
-            })
-
-    return {
-        "nodes": nodes,
-        "edges": edges,
-        "subnets": sorted(subnets),
+    internet = {
+        "id": "internet", "type": "internet", "hostname": None, "ip": None,
+        "manufacturer": None, "confidence": 100, "subnet": None,
+        "is_gateway": False, "is_infrastructure": False, "is_online": True,
+        "last_seen": None, "os_family": None, "connection_type": "wired",
+        "tier": "internet", "parent_group": None,
     }
+    edges = []
+    parents = set()
+
+    def link(source, target, kind, *, inferred=False, port=None):
+        edge = {"source": source, "target": target, "type": kind, "inferred": inferred}
+        if port:
+            edge["port_id"] = port
+        edges.append(edge)
+        parents.add(target)
+
+    for child, parent in sorted((overrides or {}).items()):
+        if child in nodes and child != parent and (parent == "internet" or parent in nodes):
+            link(parent, child, "manual_link")
+
+    for mac in routers.values():
+        if mac not in parents:
+            link("internet", mac, "wan_link", inferred=nodes[mac]["gateway_source"] == "inferred")
+
+    def level(mac):
+        node = nodes[mac]
+        return (node["is_gateway"], node.get("is_core_switch", False), node["is_infrastructure"], mac)
+
+    # Prefer observed adjacency to all guessed relationships. Self reports
+    # and multiple advertisements of the same pair are not extra links.
+    connected = set()
+    for neighbor in lldp_neighbors:
+        src, dst = neighbor.get("device_mac"), neighbor.get("neighbor_mac")
+        if src not in nodes or dst not in nodes or src == dst:
+            continue
+        if level(src) < level(dst):
+            src, dst = dst, src
+        if not nodes[src]["is_online"] or dst in (overrides or {}) or (src, dst) in connected:
+            continue
+        connected.add((src, dst))
+        link(src, dst, "lldp", port=neighbor.get("port_id"))
+
+    for mac, node in nodes.items():
+        if mac in parents or node["is_gateway"] or mac not in scopes:
+            continue
+        subnet = scopes[mac]
+        router = routers.get(subnet)
+        core = cores.get(subnet)
+        if node["is_infrastructure"]:
+            parent = core if core and core != mac else router
+            kind = "trunk_link" if core else "infra_link"
+        else:
+            connection = node["connection_type"]
+            wireless = connection == "wireless"
+            options = aps[subnet] if wireless else switches[subnet] if connection == "wired" else ()
+            parent = options[0] if len(options) == 1 else router
+            kind = "wireless_link" if wireless and len(options) == 1 else "client_link"
+        if parent:
+            link(parent, mac, kind, inferred=True)
+
+    for mac, node in nodes.items():
+        node["parent_unknown"] = mac not in parents
+    return {"nodes": [internet, *nodes.values()], "edges": edges,
+            "subnets": sorted({node["subnet"] for node in nodes.values() if node["subnet"]})}

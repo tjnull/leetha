@@ -240,7 +240,7 @@ function TopologyInner({ subscribe }: TopologyInnerProps) {
     const to = items.get(link.target)!;
     const endpoints = [from, to].map(item => "device" in item ? deviceName(item.device) : itemLabel(item)).join(" → ");
     const activity = recent.has(link.target);
-    const description = [endpoints, style.label, link.port_id, activity && "Recent device activity", link.type === "manual_link" && "Right-click to remove override"]
+    const description = [endpoints, link.inferred && "Inferred", style.label, link.port_id, activity && "Recent device activity", link.type === "manual_link" && "Right-click to remove override"]
       .filter(Boolean).join(" · ");
     return {
       id: String(i), type: "topology", source: link.source, target: link.target,

@@ -1,7 +1,7 @@
 """Connection type inference — determine if a device is wired, wireless, or unknown.
 
 Uses multiple signals:
-1. MAC randomization (locally-administered bit → wireless)
+1. MAC randomization as a hint for unidentified devices
 2. Device type (phones/tablets always wireless, switches/servers always wired)
 3. Wireless-only OUI prefixes (Intel Wireless, Qualcomm Atheros, etc.)
 4. mDNS service indicators (Apple mobile services, Google Cast, etc.)
@@ -144,7 +144,14 @@ def infer_connection_type(
     if dt in _ALWAYS_WIRED:
         return "wired"
 
-    # MAC randomization = definitively wireless
+    # A local MAC is normal for a virtual interface. Cast services and
+    # manufacturer names are also common on wired desktop computers.
+    if dt in ("virtual_machine", "container", "vm"):
+        return "unknown"
+    if dt in ("computer", "workstation", "desktop"):
+        return "wireless" if mac and mac[:8].lower() in _WIRELESS_OUI_PREFIXES else "unknown"
+
+    # Randomization is a hint on otherwise unidentified devices.
     if is_randomized_mac:
         return "wireless"
 
@@ -172,12 +179,7 @@ def infer_connection_type(
             if svc in _WIRELESS_MDNS_SERVICES:
                 return "wireless"
 
-
-    # Desktop/computer — could be either, default to unknown
-    if dt in ("computer", "workstation", "desktop", "laptop"):
-        # Laptops are more likely wireless
-        if dt == "laptop":
-            return "wireless"
-        return "unknown"
+    if dt == "laptop":
+        return "wireless"
 
     return "unknown"

@@ -25,6 +25,10 @@ The **Discovery** filter distinguishes hosts first seen during learning from lat
 
 Use **Topology** (`/topology`) to follow relationships between hosts. Open **Map key** for the line styles. LLDP links come from neighbor reports, manual links are overrides and some links are inferred. A line alone cannot confirm a cable or current traffic.
 
+The collector matches addresses to the most specific connected prefix on a capture interface. It prefers the local default route when choosing a gateway. Offline devices, conflicting active owners of the same IP and stale bindings that no longer match a host's address are ineligible. Hover over a gateway to see the source.
+
+Hover over a link to see whether it is inferred. SVG exports draw inferred links with dashes. **Parent unknown** means Leetha could not establish a parent from the available evidence. This can happen when a sensor supplies no local network mask or several access points are plausible. A manual parent takes precedence.
+
 ![Grouped network map with infrastructure and endpoint icons](../images/topology-grouped.png)
 
 - **Recent activity** marks a device or group seen in the past 45 seconds. The light moves along its link when animations are enabled and stays centered with reduced motion. Its movement does not establish packet direction, route or bandwidth.

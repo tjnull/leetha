@@ -78,7 +78,7 @@ export function buildMap(graph: TopologyGraph, hiddenTypes: Set<string>, hiddenS
     bucket.members = bucket.members.filter(d => d.id !== reveal);
     for (const d of bucket.members) members.add(d.id);
     items.push(bucket);
-    drawn.push({ source: bucket.parent.id, target: bucket.id, type: bucket.kind });
+    drawn.push({ source: bucket.parent.id, target: bucket.id, type: bucket.kind, inferred: true });
   }
 
   for (const edge of links) {

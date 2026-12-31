@@ -85,3 +85,13 @@ async def test_inventory_and_findings_have_sort_indexes(store):
     assert "idx_findings_active_ts" in await _indexes(store, "findings")
     assert "idx_findings_hw_ts" in await _indexes(store, "findings")
     assert "idx_snapshots_hw_ts" in await _indexes(store, "fingerprint_snapshots")
+
+
+async def test_sparse_topology_sources_use_bounded_range_scans(store):
+    from leetha.ui.web.topology_data import RECENT_ARP, RECENT_SERVICES
+
+    for sql, args in ((RECENT_ARP, ()), (RECENT_SERVICES, ("mdns",))):
+        cursor = await store.connection.execute("EXPLAIN QUERY PLAN " + sql, args)
+        plan = " ".join(row[3] for row in await cursor.fetchall())
+        assert "SEARCH sightings USING INDEX idx_sightings_source_ts" in plan
+        assert "TEMP B-TREE" not in plan

@@ -68,6 +68,7 @@ PYTHONPATH=src python scripts/benchmark_capture.py --seconds 100 --pps 330
 PYTHONPATH=src python scripts/benchmark_capture.py --seconds 10 --pps 1000
 PYTHONPATH=src python scripts/benchmark_capture.py --inventory 100000 --devices 100000 --seconds 100 --pps 1000
 PYTHONPATH=src python scripts/benchmark_capture.py --sensor --inventory 100000 --devices 512 --seconds 100 --pps 330
+PYTHONPATH=src python scripts/benchmark_capture.py --sensor --topology --inventory 354 --devices 354 --seconds 60 --pps 330 --history 250000
 ```
 
 The benchmark feeds synthetic TCP SYN, DNS, IP and TLS observations directly
@@ -78,6 +79,20 @@ to replay serialized synthetic DNS frames through a sensor session, Scapy
 parsing, normal maintenance and in-process HTTP requests to the status and
 history endpoints. The test uses a temporary database and opens no sensor
 listener. Both modes exclude NIC, kernel and physical network losses.
+
+The last command adds uncached SVG exports to the sensor replay. It seeds
+250,000 historical sightings, including 2,040 older mDNS records, and uses a
+synthetic `/16` with one firewall. Each export must parse as XML and contain
+the inventory and links. Compare export time, peak queue depth, drops and
+recorded frames across runs. The benchmark subtracts seeded history from the
+recorded count. A clean replay cannot rule out drops under other traffic
+mixes, disk workloads or production database sizes.
+
+When the application drop counter rises during a map build or SVG render,
+Leetha logs a warning with the stage, elapsed time, initial and final queue
+depth, capacity and `concurrent_drops`. The count covers the same time window
+and may include other work. Overlapping requests can report the same drops.
+Use Capture Health for totals.
 
 ## Checking swap activity
 

@@ -21,7 +21,7 @@ _LLDP_CAP_MAP = {
 
 # Priority for LLDP capabilities: lower number = higher priority.
 # When multiple capabilities are present, pick the highest priority one.
-_CAP_PRIORITY = {"router": 1, "switch": 2, "access_point": 3, "voip_phone": 4,
+_CAP_PRIORITY = {"access_point": 1, "switch": 2, "router": 3, "voip_phone": 4,
                  "cable_modem": 5, "endpoint": 6}
 
 _CDP_CAP_MAP = {
@@ -29,7 +29,6 @@ _CDP_CAP_MAP = {
     "switch": "switch",
     "host": "workstation",
     "phone": "voip_phone",
-    "igmp": "router",
 }
 
 
@@ -67,6 +66,9 @@ class InfrastructureProcessor(Processor):
                 if priority < best_priority:
                     best_priority = priority
                     device_type = mapped
+        if device_type == "switch" and "router" in capabilities:
+            # Both L3 switches and bridging routers advertise these functions.
+            device_type = "network_device"
 
         platform = None
         vendor = None
@@ -143,12 +145,10 @@ class InfrastructureProcessor(Processor):
         capabilities = packet.get("capabilities") or []
         management_ip = packet.get("management_ip")
 
-        device_type = None
-        for cap in capabilities:
-            cap_lower = cap.lower()
-            if cap_lower in _CDP_CAP_MAP:
-                device_type = _CDP_CAP_MAP[cap_lower]
-                break
+        # A multilayer switch commonly announces routing and IGMP as well.
+        roles = {_CDP_CAP_MAP.get(cap.lower()) for cap in capabilities}
+        device_type = next((kind for kind in ("switch", "voip_phone", "workstation", "router")
+                            if kind in roles), None)
 
         vendor = None
         model = None

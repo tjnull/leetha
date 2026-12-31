@@ -979,12 +979,13 @@ export interface TopologyGraph {
     is_gateway: boolean; is_infrastructure?: boolean; last_seen: string | null;
     os_family: string | null; tier?: string; parent_group?: string | null;
     is_online?: boolean; is_self?: boolean; is_core_switch?: boolean;
+    gateway_source?: string; parent_unknown?: boolean;
     connection_type?: string; all_ips?: string[] | null;
     label?: string; device_count?: number; infra_count?: number; client_count?: number;
   }>;
   edges: Array<{
     source: string; target: string; type: string;
-    packet_count?: number; port_id?: string;
+    packet_count?: number; port_id?: string; inferred?: boolean;
   }>;
   subnets: string[];
 }

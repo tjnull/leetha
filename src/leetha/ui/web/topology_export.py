@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from html import escape
 from pathlib import Path
@@ -129,18 +130,21 @@ def _layout(nodes: list[dict]) -> dict[str, tuple[float, float]]:
     are spread evenly; this is intentionally a static layout rather than a
     force simulation so the output is deterministic and diffable.
     """
-    tiers: list[list[dict]] = [[], [], []]
+    tiers: list[list[dict]] = [[], [], [], []]
     for node in nodes:
         kind = (node.get("type") or node.get("device_type") or "").lower()
         if kind in ("internet",):
             tiers[0].append(node)
-        elif kind in ("router", "gateway", "switch", "access_point", "network_device"):
+        elif node.get("is_gateway"):
             tiers[1].append(node)
-        else:
+        elif node.get("is_infrastructure") or kind in ("router", "gateway", "firewall", "switch", "access_point", "network_device"):
             tiers[2].append(node)
+        else:
+            tiers[3].append(node)
 
     positions: dict[str, tuple[float, float]] = {}
-    for row, tier in enumerate(tiers):
+    row = 0
+    for tier in tiers:
         if not tier:
             continue
         # Wrap wide tiers so labels do not collide.
@@ -150,9 +154,19 @@ def _layout(nodes: list[dict]) -> dict[str, tuple[float, float]]:
             count = min(per_row, len(tier) - sub_row * per_row)
             step = _WIDTH / (count + 1)
             x = step * (col + 1)
-            y = 90 + (row * 2 + sub_row) * _ROW_HEIGHT
+            y = 110 + (row + sub_row) * _ROW_HEIGHT
             positions[str(node.get("id"))] = (x, y)
+        row += (len(tier) + per_row - 1) // per_row
     return positions
+
+
+# XML 1.0 Char excludes most C0 controls, isolated surrogates and two
+# noncharacters. HTML escaping alone preserves all of them.
+_INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml(value: str) -> str:
+    return escape(_INVALID_XML.sub("", value))
 
 
 def render_topology_svg(graph: dict, title: str = "Leetha network topology") -> str:
@@ -160,6 +174,8 @@ def render_topology_svg(graph: dict, title: str = "Leetha network topology") -> 
     nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
     edges = [e for e in (graph.get("edges") or []) if isinstance(e, dict)]
     positions = _layout(nodes)
+    device_count = sum(n.get("id") != "internet" for n in nodes)
+    legend = " · Dashed links are inferred" if any(e.get("inferred") for e in edges) else ""
 
     height = int(max(
         [y for _x, y in positions.values()] or [0]
@@ -169,11 +185,11 @@ def render_topology_svg(graph: dict, title: str = "Leetha network topology") -> 
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{_WIDTH}" '
         f'height="{height}" viewBox="0 0 {_WIDTH} {height}" '
         f'font-family="system-ui, sans-serif">',
-        f'<title>{escape(title)}</title>',
+        f'<title>{_xml(title)}</title>',
         f'<rect width="{_WIDTH}" height="{height}" fill="#0f172a"/>',
-        f'<text x="24" y="40" fill="#e2e8f0" font-size="22">{escape(title)}</text>',
+        f'<text x="24" y="40" fill="#e2e8f0" font-size="22">{_xml(title)}</text>',
         f'<text x="24" y="62" fill="#94a3b8" font-size="13">'
-        f'{len(nodes)} devices · {len(edges)} links</text>',
+        f'{device_count} devices · {len(edges)} links{legend}</text>',
     ]
 
     # Edges first so nodes draw on top.
@@ -182,10 +198,11 @@ def render_topology_svg(graph: dict, title: str = "Leetha network topology") -> 
         dst = positions.get(str(edge.get("target", edge.get("to"))))
         if not src or not dst:
             continue
+        dash = ' stroke-dasharray="5 4"' if edge.get("inferred") else ""
         parts.append(
             f'<line x1="{src[0]:.1f}" y1="{src[1]:.1f}" '
             f'x2="{dst[0]:.1f}" y2="{dst[1]:.1f}" '
-            f'stroke="#334155" stroke-width="1.5"/>'
+            f'stroke="#475569" stroke-width="1.5"{dash}/>'
         )
 
     for node in nodes:
@@ -205,12 +222,12 @@ def render_topology_svg(graph: dict, title: str = "Leetha network topology") -> 
         )
         parts.append(
             f'<text x="{x:.1f}" y="{y + _NODE_R + 18:.1f}" fill="#e2e8f0" '
-            f'font-size="12" text-anchor="middle">{escape(label)}</text>'
+            f'font-size="12" text-anchor="middle">{_xml(label)}</text>'
         )
         if ip:
             parts.append(
                 f'<text x="{x:.1f}" y="{y + _NODE_R + 33:.1f}" fill="#94a3b8" '
-                f'font-size="11" text-anchor="middle">{escape(str(ip))}</text>'
+                f'font-size="11" text-anchor="middle">{_xml(str(ip))}</text>'
             )
 
     parts.append("</svg>")

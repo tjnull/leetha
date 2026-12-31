@@ -31,6 +31,7 @@ describe("topology overview", () => {
     expect(grouped.links).toHaveLength(7);
     expect(grouped.items).toHaveLength(3);
     expect(grouped.drawn).toHaveLength(2);
+    expect(grouped.drawn.find(link => link.source === "ap")?.inferred).toBe(true);
     const full = buildMap(graph, none, none, false, null);
     expect(full.items).toHaveLength(8);
     expect(full.drawn).toHaveLength(7);

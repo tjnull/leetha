@@ -20,7 +20,7 @@ def ipv4(n):
     return f"10.{n // 64516}.{(n // 254) % 254}.{n % 254 + 1}"
 
 
-def seed(app, count):
+def seed(app, count, history=0):
     import asyncio
     from datetime import datetime, timezone
 
@@ -38,6 +38,15 @@ def seed(app, count):
         )
         db.execute("INSERT INTO identities(primary_mac, first_seen, last_seen) "
                    "SELECT hw_addr, discovered_at, last_active FROM hosts")
+
+        if history:
+            # Keep mDNS sparse and older than the bulk of the history.
+            for source, size, ts in (("mdns", min(history, 2040), "2025-01-01T00:00:00+00:00"),
+                                     ("dns", max(0, history - 2040), stamp)):
+                db.executemany(
+                    "INSERT INTO sightings(hw_addr, source, timestamp) VALUES (?, ?, ?)",
+                    ((address(i % count), source, ts) for i in range(size)),
+                )
 
 
 def packets(count, devices):
@@ -59,22 +68,25 @@ def packets(count, devices):
 async def run_sensor(args):
     """Replay binary DNS frames through the sensor, parser, app, and dashboard API."""
     import asyncio
+    from ipaddress import ip_address, ip_network
     from unittest.mock import AsyncMock, patch
 
     import httpx
     from scapy.all import DNS, DNSQR, Ether, IP, UDP
+    from scapy.utils import checksum
 
     from leetha.app import LeethaApp
     from leetha.capture.remote import listener
     from leetha.capture.remote.protocol import serialize_frame
     from leetha.capture.remote.server import SensorSession
     from leetha.ui.web import app as web
+    from leetha.ui.web.routers import subnets
 
     app = LeethaApp()
     web.app_instance = app
     app.analysis_workers = args.workers
     if args.inventory:
-        await asyncio.to_thread(seed, app, args.inventory)
+        await asyncio.to_thread(seed, app, args.inventory, args.history)
     if args.postgres:
         from leetha.store.migrate import bootstrap
         from leetha.store.pg_connection import open_pg
@@ -95,6 +107,11 @@ async def run_sensor(args):
         start = time.monotonic()
         for i in range(count):
             frame = template[:6] + bytes.fromhex(address(i % args.devices).replace(":", "")) + template[12:]
+            if args.topology:
+                # Keep the IPv4 source consistent with the seeded MAC.
+                ip = ip_address(ipv4(i % args.devices)).packed
+                header = frame[14:24] + b"\0\0" + ip + frame[30:34]
+                frame = frame[:24] + checksum(header).to_bytes(2, "big") + ip + frame[30:]
             frame = frame.replace(b"host0000000000", f"host{i:010d}".encode())
             delay = start + i / args.pps - time.monotonic()
             if delay > 0:
@@ -104,14 +121,30 @@ async def run_sensor(args):
             high = max(high, app.packet_queue.qsize())
         return high, time.monotonic() - start
 
-    with (patch.object(listener, "start_sensor_listener", AsyncMock()),
+    with (patch.object(subnets, "connected", return_value=[(("test0", ip_network("10.0.0.0/16")), set())]),
+          patch("leetha.platform.get_routes", return_value=[]),
+          patch.object(listener, "start_sensor_listener", AsyncMock()),
           patch.object(listener, "stop_sensor_listener", AsyncMock())):
         await app.start()
         try:
+            if args.topology:
+                await app.store.overrides.upsert(address(0), {"device_type": "firewall"})
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.fastapi_app),
                                          base_url="http://localhost") as client:
                 task = asyncio.create_task(asyncio.to_thread(replay))
+                exports = []
                 while not task.done():
+                    if args.topology:
+                        from xml.etree import ElementTree
+                        web._topology_cache["data"] = None  # stress uncached reads
+                        started = time.monotonic()
+                        svg = await web.api_topology_export_svg()
+                        exports.append(time.monotonic() - started)
+                        root = ElementTree.fromstring(svg.body)
+                        if len(root.findall("{*}circle")) <= args.inventory:
+                            raise RuntimeError("Empty topology export")
+                        if args.inventory > 1 and not root.findall("{*}line"):
+                            raise RuntimeError("Missing topology links")
                     response = await client.get("/api/capture/status")
                     response.raise_for_status()
                     (await client.get("/api/capture/history")).raise_for_status()
@@ -121,6 +154,10 @@ async def run_sensor(args):
             await app.stop()
     with closing(open_pg(dsn) if args.postgres else sqlite3.connect(app.config.db_path)) as db:
         recorded = db.execute("SELECT COUNT(*) FROM sightings").fetchone()[0]
+    recorded -= args.history
+    if exports:
+        print(f"exports={len(exports)} history={args.history} "
+              f"mean_ms={1000 * sum(exports)/len(exports):.1f} max_ms={1000 * max(exports):.1f}")
     health = app.capture_stats.snapshot()
     drops = app.capture_engine.dropped_packets
     print(f"sensor frames={count} devices={args.devices} workers={args.workers} "
@@ -185,7 +222,11 @@ if __name__ == "__main__":
     parser.add_argument("--devices", type=int, default=64)
     parser.add_argument("--inventory", type=int, default=0, help="Preload hosts and identities")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--topology", action="store_true", help="Exercise uncached SVG exports during sensor replay")
+    parser.add_argument("--history", type=int, default=0, help="Seed historical sightings for sensor replay")
     args = parser.parse_args()
+    if (args.topology or args.history) and (not args.sensor or not args.inventory or args.history < 0):
+        parser.error("Topology/history require --sensor, a nonzero --inventory and nonnegative history")
     if args.postgres and (not args.sensor or not os.getenv("LEETHA_TEST_PG")):
         parser.error("--postgres requires --sensor and a disposable LEETHA_TEST_PG database")
     if not 1 <= args.workers <= 16 or not 0 <= args.inventory <= 1000000:
@@ -195,6 +236,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root:
         os.environ["LEETHA_DATA_DIR"] = root
         os.environ["LEETHA_CACHE_DIR"] = os.path.join(root, "cache")
+        os.environ.pop("LEETHA_REQUIRE_POSTGRES", None)
         os.environ.pop("LEETHA_POSTGRES_DSN", None)
         os.environ.pop("LEETHA_DATABASE_URL", None)
         if args.sensor:

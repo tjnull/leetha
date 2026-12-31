@@ -21,7 +21,8 @@ export function itemLabel(item: MapItem) {
   if (d.id === "internet") return "Internet · External network";
   return [deviceName(d), role(d), d.manufacturer, d.id, d.ip, ...(d.all_ips ?? []),
     d.is_online == null ? "Presence unknown" : d.is_online ? "Online" : "Offline",
-    d.is_self && "Leetha"].filter((s, i, arr) => s && arr.indexOf(s) === i).join(" · ");
+    d.gateway_source && `Gateway source · ${d.gateway_source.replace(/_/g, " ")}`,
+    d.parent_unknown && "Parent unknown", d.is_self && "Leetha"].filter((s, i, arr) => s && arr.indexOf(s) === i).join(" · ");
 }
 
 export const TopologyNode = memo(function TopologyNode({ data, selected }: NodeProps<MapNode>) {
@@ -35,7 +36,7 @@ export const TopologyNode = memo(function TopologyNode({ data, selected }: NodeP
   const status = d?.is_online == null ? "Unknown" : d.is_online ? "Online" : "Offline";
   const detail = "members" in item
     ? `${linkStyle(item.kind).label} · ${item.members.filter(m => m.is_online).length} online`
-    : external ? "External network" : `${d?.is_self ? "Leetha" : role(item.device)} · ${status}`;
+    : external ? "External network" : d?.parent_unknown ? `Parent unknown · ${status}` : `${d?.is_self ? "Leetha" : role(item.device)} · ${status}`;
   const label = itemLabel(item);
   const otherIps = (d?.all_ips?.length ?? 0) - 1;
 

@@ -81,7 +81,10 @@ class SightingRepository:
         await self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sightings_ts ON sightings(timestamp)")
         await self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sightings_source ON sightings(source)")
+            "CREATE INDEX IF NOT EXISTS idx_sightings_source_ts "
+            "ON sightings(source, timestamp DESC)")
+        # The composite index also covers source-only lookups on older stores.
+        await self._conn.execute("DROP INDEX IF EXISTS idx_sightings_source")
         # Dashboard and device-detail queries always constrain by time and/or
         # host.  The former single-column indexes forced SQLite to sort the
         # matching rows and made the dashboard increasingly expensive as the

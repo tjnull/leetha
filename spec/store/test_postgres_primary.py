@@ -224,6 +224,11 @@ async def test_atomic_cutover_and_capture(destination, tmp_path, monkeypatch, ca
         monkeypatch.setattr(subnets, "connected", lambda _: [
             (("test0", ip_network("192.168.1.0/24")), {ip_address("192.168.1.10")}),
         ])
+        monkeypatch.setattr(web, "_topology_cache", {"data": None, "ts": 0})
+        graph = await web.api_topology()
+        device = next(node for node in graph["nodes"] if node["id"] == MAC)
+        assert device["tags"] == ["test"]
+        assert device["subnet"] == "192.168.1.0/24"
         report = await subnets.subnet_map()
         assert report["map"]["cells"][11]["hosts"][0]["mac"] == MAC
         assert report["map"]["cells"][12]["state"] == "unseen"

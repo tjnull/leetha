@@ -2726,16 +2726,36 @@ async def api_top_connections():
 _topology_cache: dict = {"data": None, "ts": 0}
 
 
+@contextmanager
+def _topology_stage(stage):
+    """Report overlap with enqueue failures without attributing their cause."""
+    engine = app_instance.capture_engine
+    queue = app_instance.packet_queue
+    start = _time.monotonic()
+    depth, drops = queue.qsize(), engine.dropped_packets
+    try:
+        yield
+    finally:
+        delta = engine.dropped_packets - drops
+        log = logger.warning if delta else logger.debug
+        log("Topology %s elapsed_ms=%.1f queue_start=%s queue_end=%s capacity=%s concurrent_drops=%s",
+            stage, (_time.monotonic() - start) * 1000, depth, queue.qsize(), queue.maxsize, delta)
+
+
+async def _topology_svg():
+    from leetha.ui.web.topology_export import render_topology_svg
+
+    graph = await api_topology()
+    with _topology_stage("svg"):
+        return await asyncio.to_thread(render_topology_svg, graph)
+
+
 @fastapi_app.get("/api/topology/export.svg")
 async def api_topology_export_svg():
     """Render the current topology as a standalone SVG document."""
     from fastapi.responses import Response
-    from leetha.ui.web.topology_export import render_topology_svg
-
-    graph = await api_topology()
-    svg = render_topology_svg(graph)
     return Response(
-        content=svg,
+        content=await _topology_svg(),
         media_type="image/svg+xml",
         headers={"Content-Disposition": 'attachment; filename="leetha-topology.svg"'},
     )
@@ -2786,14 +2806,13 @@ async def api_shared_topology_svg(key: str):
     """
     from fastapi.responses import Response
     from leetha.config import get_config
-    from leetha.ui.web.topology_export import render_topology_svg, verify_share_key
+    from leetha.ui.web.topology_export import verify_share_key
 
     if not verify_share_key(key, get_config().data_dir):
         raise HTTPException(status_code=404, detail="Not Found")
 
-    graph = await api_topology()
     return Response(
-        content=render_topology_svg(graph),
+        content=await _topology_svg(),
         media_type="image/svg+xml",
         headers={"Cache-Control": "no-store"},
     )
@@ -2817,8 +2836,8 @@ async def api_topology_override_upsert(request: Request):
     if child_mac == parent_mac:
         return JSONResponse(status_code=400, content={"error": "Cannot connect device to itself"})
     await app_instance.store.topology_overrides.upsert(child_mac, parent_mac)
-    _topology_cache["data"] = None
-    _topology_cache["ts"] = 0
+    global _topology_cache
+    _topology_cache = {"data": None, "ts": 0}
     return {"status": "ok", "child_mac": child_mac, "parent_mac": parent_mac}
 
 
@@ -2827,8 +2846,8 @@ async def api_topology_override_delete(mac: str):
     """Remove a manual topology connection override."""
     mac = mac.strip().lower()
     deleted = await app_instance.store.topology_overrides.delete(mac)
-    _topology_cache["data"] = None
-    _topology_cache["ts"] = 0
+    global _topology_cache
+    _topology_cache = {"data": None, "ts": 0}
     if deleted:
         return {"status": "ok", "deleted": mac}
     return JSONResponse(status_code=404, content={"error": "No override found for this device"})
@@ -2836,265 +2855,21 @@ async def api_topology_override_delete(mac: str):
 
 @fastapi_app.get("/api/topology")
 async def api_topology():
-    """Build and return the network topology graph."""
-    import time as _time
-    import json as _json
-    from leetha.topology import build_topology_graph
+    """Share one build between simultaneous dashboard and export requests."""
+    from leetha.ui.web.topology_data import read_topology
 
-    now = _time.time()
-    if _topology_cache["data"] is not None and (now - _topology_cache["ts"]) < 30:
-        return _topology_cache["data"]
-
-    try:
-        # 1. Devices — from ALL hosts (including those without verdicts)
-        topo_host_count = await app_instance.store.hosts.count()
-        all_hosts = await app_instance.store.hosts.find_all(limit=max(topo_host_count, 1000))
-        # Phase A — topology view needs criticality/authorization/presence to style nodes.
-        # Bulk-load verdicts, overrides, and device rows once instead of
-        # issuing 3 awaited queries per host (an N+1 that stalls badly under
-        # DB lock contention with live capture).
-        from leetha.ui.web.routers.devices import _merge_custom_props
-        verdicts_by_mac = {
-            v.hw_addr: v
-            for v in await app_instance.store.verdicts.find_all(limit=max(topo_host_count, 1000))
-        }
-        overrides_by_mac = {
-            o["hw_addr"]: o for o in await app_instance.store.overrides.find_all()
-        }
-        device_rows_by_mac = await app_instance.db.get_all_devices()
-        devices = []
-        for h in all_hosts:
-            v = verdicts_by_mac.get(h.hw_addr)
-            ovr = overrides_by_mac.get(h.hw_addr)
-            d = _build_device_dict(v, h, ovr)
-            _merge_custom_props(d, device_rows_by_mac.get(h.hw_addr))
-            devices.append(d)
-
-        # 1a. Enrich devices with all known IPs from ARP history
+    cache = _topology_cache
+    async with cache.setdefault("lock", asyncio.Lock()):
+        if cache["data"] is not None and _time.monotonic() - cache["ts"] < 30:
+            return cache["data"]
         try:
-            arp_by_mac: dict[str, list[str]] = {}
-            arp_cursor = await app_instance.db._conn.execute(
-                "SELECT mac, ip FROM arp_history ORDER BY last_seen DESC"
-            )
-            async with arp_cursor:
-                async for row in arp_cursor:
-                    arp_by_mac.setdefault(row[0], []).append(row[1])
-            for d in devices:
-                extra_ips = arp_by_mac.get(d["mac"], [])
-                # Deduplicate: keep primary ip_v4 first, then others
-                primary = d.get("ip_v4")
-                all_ips = []
-                if primary:
-                    all_ips.append(primary)
-                for ip in extra_ips:
-                    if ip not in all_ips:
-                        all_ips.append(ip)
-                if len(all_ips) > 1:
-                    d["all_ips"] = all_ips
-        except Exception:
-            pass
-
-        # 1b. mDNS services per device (for connection-type inference).
-        # The sightings table can hold millions of mDNS rows; the planner
-        # otherwise filters by source then temp-sorts ~1M rows (~2s). Force
-        # the timestamp index so it walks newest-first and stops at LIMIT —
-        # the recent window is plenty to see each active device's services.
-        device_mdns_services: dict[str, list[str]] = {}
-        try:
-            svc_cursor = await app_instance.store.connection.execute(
-                "SELECT hw_addr, payload FROM sightings INDEXED BY idx_sightings_ts "
-                "WHERE source = 'mdns' ORDER BY timestamp DESC LIMIT 5000"
-            )
-            svc_rows = await svc_cursor.fetchall()
-            for r in svc_rows:
-                dev_mac, raw = r[0], r[1]
-                if not raw:
-                    continue
-                try:
-                    svc_data = _json.loads(raw) if isinstance(raw, str) else raw
-                    svc_name = svc_data.get("service") or svc_data.get("name") or svc_data.get("service_type")
-                    if svc_name:
-                        device_mdns_services.setdefault(dev_mac, []).append(svc_name)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-        # 1b2. LLDP/CDP — one complete query (rare source, ~cheap) drives
-        # presence flags, neighbor edges, and model enrichment below.
-        device_has_lldp: set[str] = set()
-        device_has_cdp: set[str] = set()
-        lldp_rows = []
-        try:
-            lldp_cursor = await app_instance.store.connection.execute(
-                "SELECT hw_addr, payload, source FROM sightings "
-                "WHERE source IN ('lldp', 'cdp')"
-            )
-            lldp_rows = await lldp_cursor.fetchall()
-            for r in lldp_rows:
-                if r[2] == "cdp":
-                    device_has_cdp.add(r[0])
-                else:
-                    device_has_lldp.add(r[0])
-        except Exception:
-            pass
-
-        # 1c. Infer connection type for each device
-        from leetha.connection_type import infer_connection_type
-        for d in devices:
-            d["connection_type"] = infer_connection_type(
-                mac=d["mac"],
-                device_type=d.get("device_type"),
-                is_randomized_mac=d.get("is_randomized_mac", False),
-                manufacturer=d.get("manufacturer"),
-                observed_services=device_mdns_services.get(d["mac"]),
-                has_lldp=d["mac"] in device_has_lldp,
-                has_cdp=d["mac"] in device_has_cdp,
-            )
-
-        # 2. Gateways — from trusted bindings with gateway source,
-        #    or inferred from device_type=router if no explicit gateways found
-        gateways = []
-        try:
-            bindings = await app_instance.db.list_trusted_bindings()
-            for b in bindings:
-                src = b.get("source", "")
-                # Only treat DHCP servers and auto-detected gateways as actual gateways
-                if src in ("dhcp_server", "auto_gateway") and b.get("mac") and b.get("ip"):
-                    gateways.append({"mac": b["mac"], "ip": b["ip"], "source": src})
-        except Exception:
-            pass
-
-        # Fallback: if no gateways from trusted_bindings, find router-type devices.
-        # Normalize device_type first since the DB may store model names
-        # (e.g. "UniFi Dream Machine Pro") instead of generic types.
-        if not gateways:
-            from leetha.topology import _normalize_device_type
-            for d in devices:
-                raw_type = d.get("device_type") or ""
-                normalized = _normalize_device_type(raw_type)
-                if normalized in ("router", "gateway", "firewall") and d.get("ip_v4"):
-                    gateways.append({"mac": d["mac"], "ip": d["ip_v4"], "source": "inferred"})
-
-        # Last resort: find gateway-like IPs (.1 or .2) on every subnet
-        if not gateways:
-            import ipaddress
-            seen_subnets: set[str] = set()
-            for d in devices:
-                ip = d.get("ip_v4")
-                if not ip:
-                    continue
-                try:
-                    net = str(ipaddress.ip_network(f"{ip}/24", strict=False))
-                    seen_subnets.add(net)
-                except Exception:
-                    pass
-
-            gateway_macs_found: set[str] = set()
-            for subnet in seen_subnets:
-                prefix = subnet.replace(".0/24", ".")
-                # Look for .1 first, then .2 (common gateway addresses)
-                for suffix in ("1", "2"):
-                    candidate_ip = prefix + suffix
-                    for d in devices:
-                        if d.get("ip_v4") == candidate_ip and d["mac"] not in gateway_macs_found:
-                            gateways.append({"mac": d["mac"], "ip": candidate_ip, "source": "inferred"})
-                            gateway_macs_found.add(d["mac"])
-                            break
-                    if any(g["ip"].startswith(prefix) for g in gateways):
-                        break  # Found a gateway for this subnet
-
-        # 3. ARP entries — per-MAC packet counts for ranking the core switch.
-        # build_topology_graph only uses {mac: packet_count}; the per-payload
-        # IP is unused. Grouping 400K+ arp rows by the full JSON payload took
-        # ~2.3s; instead walk the most-recent arp sightings via the timestamp
-        # index and tally counts in-app (a recent sample ranks switches fine).
-        arp_entries = []
-        try:
-            arp_cursor = await app_instance.store.connection.execute(
-                "SELECT hw_addr FROM sightings INDEXED BY idx_sightings_ts "
-                "WHERE source = 'arp' ORDER BY timestamp DESC LIMIT 5000"
-            )
-            arp_counts: dict[str, int] = {}
-            for r in await arp_cursor.fetchall():
-                arp_counts[r[0]] = arp_counts.get(r[0], 0) + 1
-            arp_entries = [
-                {"mac": m, "ip": "", "packet_count": c} for m, c in arp_counts.items()
-            ]
-        except Exception:
-            pass
-
-        # 4. LLDP/CDP neighbors — reuse the rows fetched in step 1b2.
-        lldp_neighbors = []
-        try:
-            for r in lldp_rows:
-                device_mac = r[0]
-                try:
-                    raw = _json.loads(r[1]) if isinstance(r[1], str) else (r[1] or {})
-                    neighbor_mac = raw.get("chassis_id") or raw.get("device_id")
-                    if neighbor_mac:
-                        lldp_neighbors.append({
-                            "device_mac": device_mac,
-                            "neighbor_mac": neighbor_mac,
-                            "port_id": raw.get("port_id"),
-                        })
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-        # 4b. Apply LLDP system_description model info to chassis_id devices
-        #     LLDP announces the chassis_id (management MAC) which may differ
-        #     from the sending port MAC.  Extract model from system_description
-        #     and apply it to the device matching the chassis_id.
-        for r in lldp_rows:
-            try:
-                raw = _json.loads(r[1]) if isinstance(r[1], str) else (r[1] or {})
-                chassis_mac = raw.get("chassis_id")
-                sys_desc = raw.get("system_description", "")
-                sys_name = raw.get("system_name")
-                mgmt_ip = raw.get("management_ip")
-                if chassis_mac and sys_desc:
-                    for d in devices:
-                        if d["mac"] == chassis_mac:
-                            model_str = sys_desc.split(",")[0].strip()
-                            d["model"] = model_str
-                            if sys_name and not d.get("hostname"):
-                                d["hostname"] = sys_name
-                            if mgmt_ip and not d.get("ip_v4"):
-                                d["ip_v4"] = mgmt_ip
-                            model_lower = model_str.lower()
-                            if any(model_lower.startswith(p) for p in (
-                                "us-", "usw-", "us8", "us16", "us24", "us48",
-                            )):
-                                d["device_type"] = "switch"
-                            elif any(model_lower.startswith(p) for p in (
-                                "uap", "u6", "u7", "nanohd", "flexhd", "beaconhd",
-                            )):
-                                d["device_type"] = "access_point"
-                            elif any(model_lower.startswith(p) for p in (
-                                "udm", "ucg", "udr", "usg", "edgerouter",
-                            )):
-                                d["device_type"] = "router"
-                            break
-            except Exception:
-                pass
-
-        overrides = await app_instance.store.topology_overrides.find_all()
-        result = build_topology_graph(
-            devices=devices,
-            gateways=gateways,
-            arp_entries=arp_entries,
-            lldp_neighbors=lldp_neighbors,
-            device_mdns_services=device_mdns_services,
-            overrides=overrides,
-        )
-        _topology_cache["data"] = result
-        _topology_cache["ts"] = now
+            with _topology_stage("build"):
+                result = await read_topology(app_instance)
+        except Exception as exc:
+            logger.exception("Topology build failed")
+            raise HTTPException(status_code=503, detail="Topology unavailable") from exc
+        cache.update(data=result, ts=_time.monotonic())
         return result
-    except Exception as e:
-        logger.exception("Topology build failed")
-        return {"nodes": [], "edges": [], "subnets": [], "error": str(e)}
 
 
 @fastapi_app.get("/api/capture/export")

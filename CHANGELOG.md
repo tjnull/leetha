@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-30 — Topology accuracy and export performance
+
+### Added
+
+- Log queue depth and concurrent application drops during topology builds and SVG rendering. The sensor benchmark can now replay traffic while exporting the map.
+
+### Fixed
+
+- Pick an active gateway for each connected prefix consistently when addresses are reused. Prefer the collector's default route and mark uncertain links on the map.
+- Preserve server and desktop roles when vendor or media-service hints conflict. Read enabled LLDP functions and distinguish managed switches from routers.
+- Speed up topology reads for sparse protocols, share concurrent map builds and move SVG rendering off the capture event loop.
+- Strip invalid XML characters from SVG exports and keep large infrastructure groups clear of endpoint rows.
+
 ## [1.5.3] - 2026-12-29 — Capture throughput, PostgreSQL and network mapping
 
 ### Added

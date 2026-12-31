@@ -35,7 +35,8 @@ export function MapKey({ links }: { links: Link[] }) {
         <DialogContent className="max-h-[85dvh] overflow-y-auto bg-card text-sm leading-relaxed">
           <DialogTitle>Reading the network map</DialogTitle>
           <DialogDescription>
-            Leetha infers connections from network observations. Manual links are user overrides.
+            Hover over a link to check whether it is inferred. Devices with no reliable upstream match
+            appear without a parent link. Manual links are user overrides.
             LLDP links come from neighbor reports. A line alone does not confirm a physical cable or active traffic.
           </DialogDescription>
           {kinds.length > 0 && (
@@ -46,7 +47,8 @@ export function MapKey({ links }: { links: Link[] }) {
           <p><strong>Recent activity.</strong> A moving light marks a device or group seen in the past 45 seconds.
             Its motion shows activity only. Packet routes, direction and bandwidth are unknown.
             With animations disabled, the light stays centered.</p>
-          <p><strong>Presence.</strong> Online means seen within the last 30 minutes. Offline devices may be quiet.
+          <p><strong>Presence.</strong> Online devices were seen within 30 minutes and have no offline flag.
+            Offline devices may be quiet.
             The Internet marker is excluded from device counts.</p>
           <p><strong>Groups.</strong> Four or more endpoints with the same parent, subnet and link type can share an icon.
             Zoom in to see the online count. Open a group to find a member or switch to Devices to see each one.</p>
